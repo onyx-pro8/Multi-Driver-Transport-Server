@@ -39,6 +39,7 @@ import {
 } from "./zoneSchedule.service";
 import { parsePaymentPackagesFromStorage } from "../models/paymentPackage.model";
 import { sizeInches } from "../utils/format";
+import { productImageUrl } from "./product.service";
 
 function parseJsonIntArray(raw: unknown): number[] {
   if (raw == null) return [];
@@ -984,6 +985,10 @@ export async function listTransporterConfirmations(
             rsc.from_node_id,
             rsc.to_node_id,
             su.full_name AS sender_name,
+            p.id AS product_id,
+            p.name AS product_name,
+            p.category AS product_category,
+            (SELECT pi.id FROM product_images pi WHERE pi.product_id = p.id ORDER BY pi.position, pi.id LIMIT 1) AS cover_image_id,
             o.sender_address,
             o.destination_address,
             o.tracking_status AS order_tracking_status,
@@ -1031,6 +1036,7 @@ export async function listTransporterConfirmations(
      JOIN orders o ON o.id = r.order_id
      JOIN users ru ON ru.id = o.receiver_user_id
      JOIN users su ON su.id = o.sender_user_id
+     LEFT JOIN products p ON p.id = o.product_id
      LEFT JOIN route_selections rs ON rs.order_id = r.order_id AND rs.selected_route_id = r.id
      LEFT JOIN route_confirmation_requests rcr ON rcr.segment_id = sc.segment_id
      ${transporterFilter}
@@ -1127,6 +1133,10 @@ export async function listTransporterConfirmations(
       transport_method: seg?.transport_method ?? null,
       sender_name: row.sender_name != null ? String(row.sender_name) : null,
       receiver_name: row.receiver_name != null ? String(row.receiver_name) : null,
+      product_name: row.product_name != null ? String(row.product_name) : null,
+      image_url:
+        row.cover_image_id != null ? productImageUrl(Number(row.product_id), Number(row.cover_image_id)) : null,
+      category: row.product_category != null ? String(row.product_category) : null,
       transporters: summary?.transporters ?? [],
       sender_address: String(row.sender_address),
       destination_address: String(row.destination_address),

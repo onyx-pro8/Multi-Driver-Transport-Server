@@ -129,6 +129,12 @@ export interface TransporterConfirmationItem {
   transport_method: string | null;
   sender_name: string | null;
   receiver_name: string | null;
+  /** The listing's name, when the order came from a listing. */
+  product_name: string | null;
+  /** The listing's cover photo. */
+  image_url: string | null;
+  /** The listing's category, so a stock photo can stand in for a missing cover. */
+  category: string | null;
   transporters: string[];
   sender_address: string;
   destination_address: string;
