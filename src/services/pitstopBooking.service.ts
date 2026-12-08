@@ -5,6 +5,7 @@ import { getMdtmsSettings } from "./mdtmsSettings.service";
 import { createUserNotification, listAdminUserIds, notifyOrderAudience, notifyUsers } from "./notification.service";
 import type { OrderContext } from "./order.service";
 import { planRoute, sendPitstopTransferMessage } from "./driverInbox.service";
+import { productImageUrl } from "./product.service";
 
 /**
  * Pit-Stop handover (Draft: Pit-stop Storage & Transfer-points; design spec
@@ -73,7 +74,15 @@ export interface PitstopBooking {
   };
   from_driver: { id: number; name: string };
   to_driver: { id: number; name: string };
-  order: { product_name: string | null; temperature: string | null; quantity: number | null; unit: string | null };
+  order: {
+    product_name: string | null;
+    temperature: string | null;
+    quantity: number | null;
+    unit: string | null;
+    /** The listing's cover photo and category, for a thumbnail. */
+    image_url: string | null;
+    category: string | null;
+  };
   expected_at: string | null;
   dropped_at: string | null;
   drop_condition: string | null;
@@ -133,7 +142,8 @@ const SELECT_BOOKING = `
   SELECT b.*, s.name AS storage_name, s.company_name AS storage_company, s.address AS storage_address,
          s.temperature AS storage_temperature, s.owner_user_id AS storage_owner,
          fd.full_name AS from_name, td.full_name AS to_name,
-         p.name AS product_name, o.temperature AS order_temperature, o.product_qty, p.unit
+         p.name AS product_name, o.temperature AS order_temperature, o.product_qty, p.unit,
+         p.id AS cover_product_id, p.category AS product_category, (SELECT pi.id FROM product_images pi WHERE pi.product_id = p.id ORDER BY pi.position, pi.id LIMIT 1) AS cover_image_id
   FROM pitstop_bookings b
   JOIN pitstop_storages s ON s.id = b.storage_id
   JOIN users fd ON fd.id = b.from_driver_id
@@ -189,6 +199,8 @@ function toBooking(r: Record<string, unknown>, now = new Date()): PitstopBooking
       temperature: r.order_temperature == null ? null : String(r.order_temperature),
       quantity: num(r.product_qty),
       unit: r.unit == null ? null : String(r.unit),
+      image_url: r.cover_image_id != null ? productImageUrl(Number(r.cover_product_id), Number(r.cover_image_id)) : null,
+      category: r.product_category == null ? null : String(r.product_category),
     },
     expected_at: iso(r.expected_at),
     dropped_at: iso(r.dropped_at),

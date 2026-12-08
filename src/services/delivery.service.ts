@@ -3,6 +3,7 @@ import { pool } from "../database";
 import type { TrackingStatus } from "../models/orderTracking.model";
 import type { OrderContext } from "./order.service";
 import { packageNumber } from "./pitstopBooking.service";
+import { productImageUrl } from "./product.service";
 
 /**
  * Track deliveries (Draft WP2): every order on a confirmed multi-driver route
@@ -32,6 +33,10 @@ export interface TrackedDelivery {
   order_id: number;
   package_number: string;
   title: string;
+  /** The listing's cover photo, when the order came from a listing that has one. */
+  image_url: string | null;
+  /** The listing's category, so a stock photo can stand in for a missing cover. */
+  category: string | null;
   tracking_status: TrackingStatus;
   stage: DeliveryStage;
   /** Where the package is now, in a few words. */
@@ -135,6 +140,7 @@ export async function listTrackedDeliveries(
             o.destination_address, o.destination_lat, o.destination_lng,
             CASE WHEN jsonb_typeof(o.packages) = 'array' THEN jsonb_array_length(o.packages) ELSE 1 END AS package_count,
             COALESCE(p.name, NULLIF(o.package_description, ''), 'Order #' || o.id) AS title,
+            p.id AS cover_product_id, p.category AS product_category, (SELECT pi.id FROM product_images pi WHERE pi.product_id = p.id ORDER BY pi.position, pi.id LIMIT 1) AS cover_image_id,
             su.full_name AS seller_name, bu.full_name AS buyer_name,
             rs.selected_route_id AS route_id
      FROM orders o
@@ -273,6 +279,8 @@ export async function listTrackedDeliveries(
       order_id: orderId,
       package_number: packageNumber(orderId),
       title: String(o.title),
+      image_url: o.cover_image_id != null ? productImageUrl(Number(o.cover_product_id), Number(o.cover_image_id)) : null,
+      category: o.product_category != null ? String(o.product_category) : null,
       tracking_status: status,
       stage,
       stage_label: label,

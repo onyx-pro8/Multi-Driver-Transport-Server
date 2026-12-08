@@ -6,6 +6,7 @@ import { getEarnings } from "./earnings.service";
 import type { OrderContext } from "./order.service";
 import { providerStorageSummary } from "./pitstop.service";
 import { listProviderBookings, type PitstopBooking } from "./pitstopBooking.service";
+import { productImageUrl } from "./product.service";
 import { ratingSummary } from "./rating.service";
 
 /**
@@ -34,6 +35,10 @@ export interface DashTask {
 export interface DashOrderRow {
   order_id: number;
   title: string;
+  /** The listing's cover photo, when it has one. */
+  image_url: string | null;
+  /** The listing's category, for a stock photo when there is no cover. */
+  category: string | null;
   /** The other person on the order: the buyer for a seller, the seller for a buyer. */
   who: string;
   tracking_status: string;
@@ -127,7 +132,8 @@ async function recentOrders(column: "sender_user_id" | "receiver_user_id", userI
   const other = column === "sender_user_id" ? "o.receiver_user_id" : "o.sender_user_id";
   const result = await pool.query(
     `SELECT o.id, o.tracking_status, o.shipping_method, o.goods_total, o.created_at,
-            COALESCE(p.name, NULLIF(o.package_description, ''), 'Order #' || o.id) AS title, u.full_name AS who
+            COALESCE(p.name, NULLIF(o.package_description, ''), 'Order #' || o.id) AS title, u.full_name AS who,
+            p.id AS cover_product_id, p.category AS product_category, (SELECT pi.id FROM product_images pi WHERE pi.product_id = p.id ORDER BY pi.position, pi.id LIMIT 1) AS cover_image_id
      FROM orders o LEFT JOIN products p ON p.id = o.product_id JOIN users u ON u.id = ${other}
      WHERE o.${column} = $1 AND o.deleted_at IS NULL
      ORDER BY o.created_at DESC, o.id DESC LIMIT 6`,
@@ -136,6 +142,8 @@ async function recentOrders(column: "sender_user_id" | "receiver_user_id", userI
   return result.rows.map((r) => ({
     order_id: Number(r.id),
     title: String(r.title),
+    image_url: r.cover_image_id != null ? productImageUrl(Number(r.cover_product_id), Number(r.cover_image_id)) : null,
+    category: r.product_category != null ? String(r.product_category) : null,
     who: String(r.who ?? ""),
     tracking_status: String(r.tracking_status),
     shipping_method: String(r.shipping_method ?? "mdtms"),
