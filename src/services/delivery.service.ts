@@ -176,11 +176,15 @@ export async function listTrackedDeliveries(
       [orderIds]
     ),
   ]);
-  const connectionIds = [
-    ...new Set(
-      legs.rows.map((l) => Number(l.to_node_id)).filter((n) => Number.isInteger(n) && n > 0)
-    ),
-  ];
+  // A route keeps its zone links in travel order: link i is the hand-over after leg i.
+  // (A leg's to_node_id is a zone id, not a link id.)
+  const routeLinks = await pool.query(`SELECT id, connection_ids FROM order_routes WHERE id = ANY($1::int[])`, [routeIds]);
+  const linksByRoute = new Map<number, number[]>();
+  for (const r of routeLinks.rows) {
+    const ids = Array.isArray(r.connection_ids) ? r.connection_ids.map(Number).filter((n: number) => Number.isInteger(n) && n > 0) : [];
+    linksByRoute.set(Number(r.id), ids);
+  }
+  const connectionIds = [...new Set([...linksByRoute.values()].flat())];
   const connections = connectionIds.length
     ? await pool.query(`SELECT id, recommended_transfer_cell, transfer_cells FROM zone_connections WHERE id = ANY($1::int[])`, [
         connectionIds,
@@ -204,13 +208,14 @@ export async function listTrackedDeliveries(
         lng: num(o.sender_lng),
       },
     ];
-    routeLegs.slice(0, -1).forEach((leg, i) => {
+    routeLegs.slice(0, -1).forEach((_leg, i) => {
       const booking = bookings.rows.find((b) => Number(b.order_id) === orderId && Number(b.handover_index) === i);
       if (booking) {
         stops.push({ kind: "pitstop", label: String(booking.name || "Pit-Stop"), lat: num(booking.lat), lng: num(booking.lng) });
         return;
       }
-      const point = handoverPoint.get(Number(leg.to_node_id)) ?? null;
+      const link = linksByRoute.get(Number(o.route_id))?.[i];
+      const point = link != null ? handoverPoint.get(link) ?? null : null;
       stops.push({ kind: "handover", label: `Hand-over ${i + 1}`, lat: point?.lat ?? null, lng: point?.lng ?? null });
     });
     stops.push({
