@@ -1,6 +1,7 @@
 import { cellToLatLng, isValidCell } from "h3-js";
 import { pool } from "../database";
 import type { TrackingStatus } from "../models/orderTracking.model";
+import { isTransportMode, type TransportMode } from "../models/transportMode.model";
 import type { OrderContext } from "./order.service";
 import { packageNumber } from "./pitstopBooking.service";
 import { productImageUrl } from "./product.service";
@@ -27,6 +28,8 @@ export interface DeliveryLeg {
   driver_id: number;
   driver_name: string;
   state: LegState;
+  /** How this leg travels, so the map can follow roads, sea lanes or a flight path. */
+  mode: TransportMode;
 }
 
 export interface TrackedDelivery {
@@ -158,7 +161,7 @@ export async function listTrackedDeliveries(
   const orderIds = orders.rows.map((r) => Number(r.id));
   const [legs, bookings] = await Promise.all([
     pool.query(
-      `SELECT sc.route_id, sc.segment_index, sc.transporter_id, sc.to_node_id, u.full_name, c.leg_status
+      `SELECT sc.route_id, sc.segment_index, sc.transporter_id, sc.to_node_id, sc.transport_method, u.full_name, c.leg_status
        FROM route_segment_costs sc
        LEFT JOIN segment_confirmations c ON c.segment_id = sc.id
        JOIN users u ON u.id = sc.transporter_id
@@ -243,6 +246,7 @@ export async function listTrackedDeliveries(
         driver_id: Number(l.transporter_id),
         driver_name: String(l.full_name ?? ""),
         state: done ? "done" : started[i] ? "carrying" : "waiting",
+        mode: isTransportMode(l.transport_method) ? l.transport_method : "land",
       };
     });
     const n = Math.max(legStates.length, 1);
