@@ -142,7 +142,9 @@ async function findCoveringZoneIds(lat: number | null, lng: number | null): Prom
   if (candidates.length === 0) return new Set();
   const result = await pool.query(
     `SELECT z.id FROM driver_zones z
-     WHERE z.available = TRUE AND z.h3_cells ?| $1::text[]`,
+     WHERE z.available = TRUE
+       AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = z.owner_user_id AND NOT u.is_active)
+       AND z.h3_cells ?| $1::text[]`,
     [candidates]
   );
   return new Set(result.rows.map((r) => Number(r.id)));
@@ -162,6 +164,7 @@ async function loadZoneMeta(): Promise<ZoneMetaRow[]> {
      FROM driver_zones z
      LEFT JOIN users u ON u.id = z.owner_user_id
      WHERE z.available = TRUE
+       AND u.is_active IS NOT FALSE
      ORDER BY z.id`
   );
   const now = new Date();
