@@ -29,6 +29,8 @@ export interface DeliveryStop {
   lng: number | null;
   /** Set when a sea or air leg starts or ends here: the stop is a port or an airport. */
   hub: HubMode | null;
+  /** A Pit-Stop booked here in case the next driver is late; the package has not gone there. */
+  backup_pitstop?: string | null;
 }
 
 export interface DeliveryLeg {
@@ -97,6 +99,8 @@ export interface OrderRouteMap {
 const SCHEDULED: TrackingStatus[] = ["CONFIRMED", "ROUTES_IN_PROGRESS", "ROUTES_READY"];
 const ON_THE_WAY: TrackingStatus[] = ["PICKUP_AVAILABLE", "PICKED_UP", "IN_TRANSIT", "PAYMENT_DELIVERED"];
 const sqlList = (items: string[]) => items.map((s) => `'${s}'`).join(", ");
+/** Pit-Stop booking states in which the package has been left at the Pit-Stop. */
+const USED_PITSTOP = ["dropped_off", "stored", "released"];
 
 /** A database row, untyped as pg returns it. */
 type Row = Record<string, any>;
@@ -330,12 +334,16 @@ async function buildDeliveries(rows: Row[]): Promise<TrackedDelivery[]> {
     const stops: DeliveryStop[] = [{ ...(paymentRoute ? buyer : seller), kind: "pickup" }];
     routeLegs.slice(0, -1).forEach((_leg, i) => {
       const booking = bookingAt(i);
-      if (booking) {
+      // The package goes through the Pit-Stop only once it is left there; until then the
+      // drivers meet at the hand-over point and the Pit-Stop waits in case one is late.
+      if (booking && USED_PITSTOP.includes(String(booking.status))) {
         stops.push({ kind: "pitstop", label: String(booking.name || "Pit-Stop"), lat: num(booking.lat), lng: num(booking.lng), hub: null });
         return;
       }
       const link = links[i];
-      stops.push(handoverStop(i, modes, routeZones, hubs, link != null ? linkPoint.get(link) ?? null : null));
+      const stop = handoverStop(i, modes, routeZones, hubs, link != null ? linkPoint.get(link) ?? null : null);
+      if (booking) stop.backup_pitstop = String(booking.name || "Pit-Stop");
+      stops.push(stop);
     });
     stops.push({ ...(paymentRoute ? seller : buyer), kind: "dropoff" });
     // A hand-over with no point of its own sits halfway between its neighbours.
@@ -357,7 +365,7 @@ async function buildDeliveries(rows: Row[]): Promise<TrackedDelivery[]> {
       o.goods_ready_at != null ||
       (paymentRoute && phaseLegDelivered(legStatus as SegmentLegStatus[]));
     const delivered = status === "DELIVERED" || (paymentRoute && paymentArrived);
-    const droppedAt = (i: number) => ["dropped_off", "stored", "released"].includes(String(bookingAt(i)?.status ?? ""));
+    const droppedAt = (i: number) => USED_PITSTOP.includes(String(bookingAt(i)?.status ?? ""));
     // The extension on either side of a leg belongs to it when its own zone made the offer.
     const extensionOf = (i: number) => {
       for (const link of [links[i - 1], links[i]]) {
