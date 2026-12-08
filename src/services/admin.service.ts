@@ -9,7 +9,7 @@ import { notifyOrderAudience, notifyUsers } from "./notification.service";
 import { getOrderById, type OrderContext } from "./order.service";
 import { getOrderRouteLockInfo } from "./orderRouteLock.service";
 import { listMyStorages, type PitStopStorage } from "./pitstop.service";
-import { holdStock, releaseStock } from "./product.service";
+import { holdStock, productImageUrl, releaseStock } from "./product.service";
 import { cancelOrder, packagesForProduct } from "./productOrder.service";
 import { ratingSummary, ratingsFor, type RatingEntry, type RatingSummary, type RatingTargetType } from "./rating.service";
 import { scheduleForDelivery } from "./sellerOrder.service";
@@ -89,6 +89,10 @@ function dayText(date: string | null): string {
 export interface AdminOrderRow {
   id: number;
   title: string;
+  /** The listing's cover photo, when it has one. */
+  image_url: string | null;
+  /** The listing's category, for a stock photo when there is no cover. */
+  category: string | null;
   quantity_text: string | null;
   seller_id: number;
   seller_name: string;
@@ -115,6 +119,8 @@ const ORDER_ROW_SELECT = `
          o.payment_status, o.goods_total, o.currency, to_char(o.delivery_date, 'YYYY-MM-DD') AS delivery_date,
          o.delivery_slot, o.created_at, o.updated_at, o.cancelled_at, o.deleted_at, o.delete_reason, o.product_qty,
          COALESCE(p.name, NULLIF(o.package_description, ''), 'Order #' || o.id) AS title, p.unit,
+         p.id AS cover_product_id, p.category AS product_category,
+         (SELECT pi.id FROM product_images pi WHERE pi.product_id = p.id ORDER BY pi.position, pi.id LIMIT 1) AS cover_image_id,
          su.full_name AS seller_name, bu.full_name AS buyer_name, du.full_name AS deleted_by_name
   FROM orders o
   LEFT JOIN products p ON p.id = o.product_id
@@ -128,6 +134,8 @@ function toOrderRow(r: Record<string, unknown>): AdminOrderRow {
   return {
     id: Number(r.id),
     title: String(r.title ?? `Order #${r.id}`),
+    image_url: r.cover_image_id != null ? productImageUrl(Number(r.cover_product_id), Number(r.cover_image_id)) : null,
+    category: r.product_category != null ? String(r.product_category) : null,
     quantity_text: qty == null ? null : quantityText(qty, r.unit == null ? null : String(r.unit)),
     seller_id: Number(r.sender_user_id),
     seller_name: String(r.seller_name ?? ""),
@@ -445,6 +453,9 @@ export interface AdminSellerTab {
   listings: {
     id: number;
     name: string;
+    /** The listing's cover photo, when it has one. */
+    image_url: string | null;
+    category: string;
     status: string;
     price: number | null;
     unit: string;
@@ -612,8 +623,9 @@ async function sellerTab(user: AdminUserSummary & { address: string }): Promise<
   const [stats, listings, orders] = await Promise.all([
     orderStats("sender_user_id", user.id),
     pool.query(
-      `SELECT p.id, p.name, p.status, p.price, p.unit, p.currency, p.stock_qty, p.published_at, p.removed_at, p.created_at,
-              p.pickup_address,
+      `SELECT p.id, p.name, p.category, p.status, p.price, p.unit, p.currency, p.stock_qty, p.published_at, p.removed_at,
+              p.created_at, p.pickup_address,
+              (SELECT pi.id FROM product_images pi WHERE pi.product_id = p.id ORDER BY pi.position, pi.id LIMIT 1) AS cover_image_id,
               (SELECT COUNT(*)::int FROM orders o WHERE o.product_id = p.id AND o.deleted_at IS NULL) AS orders
        FROM products p WHERE p.seller_user_id = $1
        ORDER BY p.removed_at IS NOT NULL, p.created_at DESC
@@ -647,6 +659,8 @@ async function sellerTab(user: AdminUserSummary & { address: string }): Promise<
     listings: listings.rows.map((p) => ({
       id: Number(p.id),
       name: String(p.name ?? ""),
+      image_url: p.cover_image_id != null ? productImageUrl(Number(p.id), Number(p.cover_image_id)) : null,
+      category: String(p.category ?? "miscellaneous"),
       status: String(p.status),
       price: num(p.price),
       unit: String(p.unit ?? "each"),
