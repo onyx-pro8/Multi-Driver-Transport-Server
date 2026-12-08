@@ -3,7 +3,7 @@ import { pool } from "../database";
 import { AuthenticatedRequest, requireAuth } from "../dependencies/auth.middleware";
 import { DriverZoneResponse } from "../schemas/driverZone.schema";
 import { getDashboardOverview } from "../services/dashboard.service";
-import { listTrackedDeliveries } from "../services/delivery.service";
+import { getOrderRouteMap, listTrackedDeliveries } from "../services/delivery.service";
 import { listDriverZones } from "../services/driverZone.service";
 import { providerStorageSummary } from "../services/pitstop.service";
 
@@ -105,6 +105,26 @@ dashboardRouter.get("/deliveries", async (req: AuthenticatedRequest, res: Respon
   } catch (err) {
     console.error("[dashboard] deliveries", err);
     res.status(500).json({ error: "Could not load deliveries" });
+  }
+});
+
+/** One order's routes for its own page, in any status. */
+dashboardRouter.get("/deliveries/:orderId", async (req: AuthenticatedRequest, res: Response) => {
+  const orderId = Number(req.params.orderId);
+  if (!Number.isInteger(orderId) || orderId <= 0) {
+    res.status(400).json({ error: "Invalid order id" });
+    return;
+  }
+  try {
+    const map = await getOrderRouteMap({ userId: req.userId!, role: req.userRole ?? "sender" }, orderId);
+    if (!map) {
+      res.status(404).json({ error: "Order not found" });
+      return;
+    }
+    res.json(map);
+  } catch (err) {
+    console.error("[dashboard] order route", err);
+    res.status(500).json({ error: "Could not load the route" });
   }
 });
 
