@@ -23,6 +23,16 @@ import { routeConfirmationRouter } from "./routes/routeConfirmation.routes";
 import { segmentsRouter } from "./routes/routeConfirmation.routes";
 import { transporterRouter } from "./routes/transporter.routes";
 import { notificationsRouter } from "./routes/notifications.routes";
+import { pitstopsRouter } from "./routes/pitstops.routes";
+import { mdtmsSettingsRouter } from "./routes/mdtmsSettings.routes";
+import { driverCompanyRouter } from "./routes/driverCompany.routes";
+import { productsRouter } from "./routes/products.routes";
+import { driverInboxRouter } from "./routes/driverInbox.routes";
+import { pitstopBookingsRouter } from "./routes/pitstopBookings.routes";
+import { paymentsRouter } from "./routes/payments.routes";
+import { adminRouter } from "./routes/admin.routes";
+import { ratingsRouter } from "./routes/ratings.routes";
+import { startDriverRequestSweeper } from "./services/driverInbox.service";
 
 dotenv.config();
 
@@ -99,6 +109,16 @@ app.use("/api/route-segment-costs", routeSegmentCostsRouter);
 app.use("/api/segments", segmentsRouter);
 app.use("/api/transporter", transporterRouter);
 app.use("/api/notifications", notificationsRouter);
+// MDTMS Draft workflow.
+app.use("/api/pitstops", pitstopsRouter);
+app.use("/api/mdtms-settings", mdtmsSettingsRouter);
+app.use("/api/driver-company", driverCompanyRouter);
+app.use("/api/products", productsRouter);
+app.use("/api/driver-inbox", driverInboxRouter);
+app.use("/api/pitstop-bookings", pitstopBookingsRouter);
+app.use("/api/payments", paymentsRouter);
+app.use("/api/admin", adminRouter);
+app.use("/api/ratings", ratingsRouter);
 
 // 404
 app.use((req, res) => {
@@ -142,6 +162,8 @@ async function bootstrap() {
   app.listen(PORT, () => {
     console.log(`API ready on http://localhost:${PORT}`);
   });
+  // Expired driver requests, next-route offers and hand-off reminders.
+  if (process.env.MDTMS_DISABLE_SWEEPER !== "1") startDriverRequestSweeper();
 }
 
 bootstrap().catch((err) => {

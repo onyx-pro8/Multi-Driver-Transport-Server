@@ -13,6 +13,10 @@ export const NOTIFICATION_TYPES = [
   "segment_in_transit",
   "delivered",
   "zone_created",
+  "pitstop_review",
+  "pitstop_status",
+  "payment",
+  "rating",
   "general",
 ] as const;
 
@@ -35,6 +39,8 @@ export interface UserNotificationResponse {
   type: NotificationType;
   title: string;
   body: string;
+  /** Page to open, when the notification is not about an order. */
+  link: string | null;
   read_at: string | null;
   created_at: string;
 }

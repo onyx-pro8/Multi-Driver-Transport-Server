@@ -158,6 +158,8 @@ export interface SegmentCostInput {
   landSpeedKmh?: number;
   /** When "manual", the transporter sets cost per route — skip auto-calculation. */
   pricingMode?: ZonePricingMode;
+  /** The driver's minimum fee for the zone: a system price never goes below it. */
+  minimumFee?: number | null;
 }
 
 export interface SegmentCostResult {
@@ -456,12 +458,16 @@ export function calculateSegmentCost(input: SegmentCostInput): SegmentCostResult
   const travellingCost = roundMoney(calculateTravelCost(distanceKm, rate?.cost_per_km ?? null));
   const waitingCost = roundMoney(calculateWaitingCost(timeHours, rate?.cost_per_hour ?? null));
 
-  const { subTotal, bookingFee, total } = calculateTotalCost(
-    adjustedBase,
-    travellingCost,
-    waitingCost,
-    bookingFeeRate
-  );
+  const priced = calculateTotalCost(adjustedBase, travellingCost, waitingCost, bookingFeeRate);
+  const { bookingFee } = priced;
+  let { subTotal, total } = priced;
+  // Draft: a driver is never offered less than the minimum fee on their zone.
+  const minimum = input.minimumFee != null && input.minimumFee > 0 ? roundMoney(input.minimumFee) : null;
+  const minimumApplied = minimum != null && total < minimum;
+  if (minimumApplied) {
+    total = minimum;
+    subTotal = roundMoney(minimum - bookingFee);
+  }
 
   const breakdown: SegmentCostBreakdown = {
     base_cost: roundMoney(baseCost),
@@ -473,6 +479,7 @@ export function calculateSegmentCost(input: SegmentCostInput): SegmentCostResult
     booking_fee_rate: bookingFeeRate,
     booking_fee: bookingFee,
     total_cost: total,
+    ...(minimumApplied ? { minimum_fee: minimum } : {}),
   };
 
   return {

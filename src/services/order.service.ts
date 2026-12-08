@@ -3,6 +3,7 @@ import { pool } from "../database";
 import {
   OrderResponse,
   OrderRow,
+  type ProductOrderFields,
   isOrderStatus,
   type OrderStatus,
 } from "../models/order.model";
@@ -136,10 +137,16 @@ const ORDER_SELECT = `
          pay_r.route_label AS payment_selected_route_label,
          rs_goods.status AS goods_route_selection_status,
          rs_goods.selected_route_id AS goods_selected_route_id,
-         goods_r.route_label AS goods_selected_route_label
+         goods_r.route_label AS goods_selected_route_label,
+         prod.name AS product_name,
+         prod.unit AS product_unit,
+         prod.category AS product_category,
+         (SELECT pi.id FROM product_images pi
+           WHERE pi.product_id = o.product_id ORDER BY pi.position, pi.id LIMIT 1) AS product_image_id
   FROM orders o
   JOIN users s ON s.id = o.sender_user_id
   JOIN users r ON r.id = o.receiver_user_id
+  LEFT JOIN products prod ON prod.id = o.product_id
   LEFT JOIN route_selections rs_std
     ON rs_std.order_id = o.id AND rs_std.route_purpose = 'standard'
   LEFT JOIN order_routes std_r ON std_r.id = rs_std.selected_route_id
@@ -457,6 +464,53 @@ function rowToOrder(row: Record<string, unknown>): OrderResponse {
     received_at: order.received_at?.toISOString() ?? null,
     created_at: order.created_at.toISOString(),
     updated_at: order.updated_at.toISOString(),
+    ...productOrderFields(row),
+  };
+}
+
+function dateOnlyText(value: unknown): string | null {
+  if (!value) return null;
+  if (value instanceof Date) {
+    const m = String(value.getMonth() + 1).padStart(2, "0");
+    const d = String(value.getDate()).padStart(2, "0");
+    return `${value.getFullYear()}-${m}-${d}`;
+  }
+  return String(value).slice(0, 10);
+}
+
+/** Listing, delivery day and payment state for orders placed from a listing. */
+function productOrderFields(row: Record<string, unknown>): ProductOrderFields {
+  const productId = row.product_id != null ? Number(row.product_id) : null;
+  const imageId = row.product_image_id != null ? Number(row.product_image_id) : null;
+  const status = String(row.payment_status ?? "unpaid");
+  return {
+    product:
+      row.product_qty != null
+        ? {
+            product_id: productId,
+            name: String(row.product_name ?? row.package_description ?? ""),
+            unit: String(row.product_unit ?? "each"),
+            category: row.product_category != null ? String(row.product_category) : null,
+            image_url: productId != null && imageId != null ? `/api/products/${productId}/images/${imageId}` : null,
+            quantity: Number(row.product_qty),
+            unit_price: toNullable(row.unit_price),
+            goods_total: toNullable(row.goods_total),
+            currency: String(row.currency ?? "USD"),
+          }
+        : null,
+    delivery_date: dateOnlyText(row.delivery_date),
+    delivery_slot: row.delivery_slot != null ? String(row.delivery_slot) : null,
+    temperature: row.temperature != null ? String(row.temperature) : null,
+    payment_status: status === "paid" || status === "refunded" ? status : "unpaid",
+    stock_held: Boolean(row.stock_held),
+    cancelled_at: row.cancelled_at ? new Date(String(row.cancelled_at)).toISOString() : null,
+    cancel_reason: row.cancel_reason != null ? String(row.cancel_reason) : null,
+    storage_fee: row.storage_fee != null ? Number(row.storage_fee) : 0,
+    paid_at: row.paid_at ? new Date(String(row.paid_at)).toISOString() : null,
+    refunded_at: row.refunded_at ? new Date(String(row.refunded_at)).toISOString() : null,
+    payment_note: row.payment_note != null ? String(row.payment_note) : null,
+    deleted_at: row.deleted_at ? new Date(String(row.deleted_at)).toISOString() : null,
+    delete_reason: row.delete_reason != null ? String(row.delete_reason) : null,
   };
 }
 
@@ -474,12 +528,14 @@ export async function createOrder(
   }
 
   const receiver = await pool.query(
-    `SELECT id, role, full_name, phone, address, lat, lng FROM users WHERE id = $1`,
+    `SELECT id, full_name, phone, address, lat, lng,
+            EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = users.id AND ur.role = 'receiver') AS is_receiver
+     FROM users WHERE id = $1`,
     [data.receiver_user_id]
   );
   if (receiver.rowCount === 0) throw new OrderError("Receiver not found", 404);
   const r = receiver.rows[0];
-  if (r.role !== "receiver") {
+  if (!r.is_receiver) {
     throw new OrderError("Selected user is not a receiver", 400);
   }
 
@@ -598,12 +654,14 @@ export async function createOrderByReceiver(
   }
 
   const sender = await pool.query(
-    `SELECT id, role, full_name, phone, address, lat, lng FROM users WHERE id = $1`,
+    `SELECT id, full_name, phone, address, lat, lng,
+            EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = users.id AND ur.role = 'sender') AS is_sender
+     FROM users WHERE id = $1`,
     [data.sender_user_id]
   );
   if (sender.rowCount === 0) throw new OrderError("Sender not found", 404);
   const s = sender.rows[0];
-  if (s.role !== "sender") {
+  if (!s.is_sender) {
     throw new OrderError("Selected user is not a sender", 400);
   }
 
@@ -864,27 +922,46 @@ export async function updateOrderRouteSchedule(
   return refreshed;
 }
 
+/**
+ * Which orders an account may see, as SQL on `o` with the user id at `$n`.
+ * Admins see every order, deleted ones included. Everyone else sees only the
+ * orders they take part in, and never a deleted one. A Pit-Stop provider sees
+ * the orders with a package booked at one of their storage boxes.
+ */
+function orderVisibility(ctx: OrderContext, params: unknown[]): string {
+  if (ctx.role === "admin") return "TRUE";
+  if (!["sender", "receiver", "driver", "pitstop"].includes(ctx.role)) return "FALSE";
+  params.push(ctx.userId);
+  const n = params.length;
+  switch (ctx.role) {
+    case "sender":
+      return `o.sender_user_id = $${n} AND o.deleted_at IS NULL`;
+    case "receiver":
+      return `o.receiver_user_id = $${n} AND o.deleted_at IS NULL`;
+    case "driver":
+      return `(
+        o.driver_user_id = $${n}
+        OR EXISTS (
+          SELECT 1
+          FROM route_segment_costs sc
+          JOIN order_routes r ON r.id = sc.route_id
+          WHERE r.order_id = o.id AND sc.transporter_id = $${n}
+        )
+      ) AND o.deleted_at IS NULL`;
+    case "pitstop":
+      return `EXISTS (
+        SELECT 1 FROM pitstop_bookings b
+        JOIN pitstop_storages st ON st.id = b.storage_id
+        WHERE b.order_id = o.id AND st.owner_user_id = $${n}
+      ) AND o.deleted_at IS NULL`;
+    default:
+      return "FALSE";
+  }
+}
+
 export async function listOrders(ctx: OrderContext): Promise<OrderResponse[]> {
   const params: unknown[] = [];
-  let where = "";
-  if (ctx.role === "sender") {
-    params.push(ctx.userId);
-    where = `WHERE o.sender_user_id = $1`;
-  } else if (ctx.role === "receiver") {
-    params.push(ctx.userId);
-    where = `WHERE o.receiver_user_id = $1`;
-  } else if (ctx.role === "driver") {
-    params.push(ctx.userId);
-    where = `WHERE (
-      o.driver_user_id = $1
-      OR EXISTS (
-        SELECT 1
-        FROM route_segment_costs sc
-        JOIN order_routes r ON r.id = sc.route_id
-        WHERE r.order_id = o.id AND sc.transporter_id = $1
-      )
-    )`;
-  }
+  const where = `WHERE ${orderVisibility(ctx, params)}`;
 
   const result = await pool.query(
     `${ORDER_SELECT} ${where} ORDER BY o.created_at DESC`,
@@ -895,7 +972,7 @@ export async function listOrders(ctx: OrderContext): Promise<OrderResponse[]> {
     (row) =>
       isPffPaymentMethod(String(row.payment_method ?? "")) &&
       row.pickup_ready_at &&
-      !["DELIVERED", "REJECTED", "AWAITING_CONNECT"].includes(String(row.tracking_status ?? ""))
+      !["DELIVERED", "REJECTED", "AWAITING_CONNECT", "CANCELLED"].includes(String(row.tracking_status ?? ""))
   );
   if (needsSync.length > 0) {
     await Promise.all(
@@ -913,25 +990,7 @@ export async function listOrders(ctx: OrderContext): Promise<OrderResponse[]> {
 
 export async function getOrderById(id: number, ctx: OrderContext): Promise<OrderResponse | null> {
   const params: unknown[] = [id];
-  let extra = "";
-  if (ctx.role === "sender") {
-    params.push(ctx.userId);
-    extra = ` AND o.sender_user_id = $${params.length}`;
-  } else if (ctx.role === "receiver") {
-    params.push(ctx.userId);
-    extra = ` AND o.receiver_user_id = $${params.length}`;
-  } else if (ctx.role === "driver") {
-    params.push(ctx.userId);
-    extra = ` AND (
-      o.driver_user_id = $${params.length}
-      OR EXISTS (
-        SELECT 1
-        FROM route_segment_costs sc
-        JOIN order_routes r ON r.id = sc.route_id
-        WHERE r.order_id = o.id AND sc.transporter_id = $${params.length}
-      )
-    )`;
-  }
+  const extra = ` AND ${orderVisibility(ctx, params)}`;
   const result = await pool.query(
     `${ORDER_SELECT} WHERE o.id = $1${extra}`,
     params
@@ -942,7 +1001,7 @@ export async function getOrderById(id: number, ctx: OrderContext): Promise<Order
   if (
     isPffPaymentMethod(String(row.payment_method ?? "")) &&
     row.pickup_ready_at &&
-    !["DELIVERED", "REJECTED", "AWAITING_CONNECT"].includes(String(row.tracking_status ?? ""))
+    !["DELIVERED", "REJECTED", "AWAITING_CONNECT", "CANCELLED"].includes(String(row.tracking_status ?? ""))
   ) {
     await syncOrderTrackingFromSegments(id);
     const refreshed = await pool.query(

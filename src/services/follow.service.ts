@@ -15,9 +15,13 @@ export interface FollowContext {
 }
 
 async function assertDriver(driverUserId: number): Promise<void> {
-  const result = await pool.query(`SELECT role FROM users WHERE id = $1`, [driverUserId]);
+  const result = await pool.query(
+    `SELECT EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = users.id AND ur.role = 'driver') AS is_driver
+     FROM users WHERE id = $1`,
+    [driverUserId]
+  );
   if (result.rowCount === 0) throw new FollowError("Driver not found", 404);
-  if (result.rows[0].role !== "driver") {
+  if (!result.rows[0].is_driver) {
     throw new FollowError("User is not a driver", 400);
   }
 }

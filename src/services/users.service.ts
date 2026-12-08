@@ -37,7 +37,8 @@ export async function listReceivers(): Promise<ReceiverSummary[]> {
   const result = await pool.query(
     `SELECT id, full_name, phone, address, lat, lng
      FROM users
-     WHERE role = 'receiver' AND is_active = TRUE
+     WHERE is_active = TRUE
+       AND EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = users.id AND ur.role = 'receiver')
      ORDER BY full_name ASC`
   );
   return result.rows.map((row) => ({
@@ -59,7 +60,8 @@ export async function listSenders(query?: string): Promise<SenderSummary[]> {
   const result = await pool.query(
     `SELECT id, full_name, email
      FROM users
-     WHERE role = 'sender' AND is_active = TRUE
+     WHERE is_active = TRUE
+       AND EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = users.id AND ur.role = 'sender')
        AND (LOWER(full_name) LIKE $1 OR LOWER(email) LIKE $1)
      ORDER BY full_name ASC
      LIMIT 50`,
@@ -82,7 +84,8 @@ export async function listDrivers(viewerUserId: number): Promise<DriverSummary[]
               COALESCE(ARRAY_AGG(DISTINCT z.transport_mode) FILTER (WHERE z.transport_mode IS NOT NULL), '{}'::TEXT[]) AS transport_modes
        FROM users u
        LEFT JOIN driver_zones z ON z.owner_user_id = u.id
-       WHERE u.role = 'driver' AND u.is_active = TRUE
+       WHERE u.is_active = TRUE
+         AND EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id AND ur.role = 'driver')
        GROUP BY u.id
        ORDER BY u.trustworthiness DESC, u.full_name ASC`
     ),

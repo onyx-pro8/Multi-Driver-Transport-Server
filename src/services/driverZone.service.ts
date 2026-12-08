@@ -1,4 +1,10 @@
 import { pool } from "../database";
+import {
+  applyZoneDraftSettings,
+  capabilityFromRow,
+  validateZoneDraftSettings,
+  type ZoneDraftSettingsInput,
+} from "./zoneCapability.service";
 import { DEFAULT_CURRENCY, normalizeCurrency, type Currency } from "../models/currency.model";
 import {
   DriverZoneCreateInput,
@@ -91,11 +97,17 @@ const ZONE_SELECT = `
          pr.base_fee AS region_base_fee, pr.cost_per_km AS region_cost_per_km,
          pr.cost_per_hour AS region_cost_per_hour, pr.currency AS region_currency,
          z.available, z.trust_payment_forwarder,
+         z.time_slots, z.cooler_available, z.max_length_in, z.max_width_in, z.max_depth_in,
+         z.max_weight_lbs, z.pitstop_storage_id, z.pitstop_auto,
+         ps.name AS pitstop_name, ps.company_name AS pitstop_company, ps.address AS pitstop_address,
+         ps.lat AS pitstop_lat, ps.lng AS pitstop_lng, ps.temperature AS pitstop_temperature,
+         ps.status AS pitstop_status,
          z.created_at, z.updated_at,
          COALESCE(u.trustworthiness, 0) AS driver_trustworthiness
   FROM driver_zones z
   LEFT JOIN users u ON u.id = z.owner_user_id
   LEFT JOIN pricing_regions pr ON pr.id = z.pricing_region_id
+  LEFT JOIN pitstop_storages ps ON ps.id = z.pitstop_storage_id
 `;
 
 function isHubTransportMode(mode: string): boolean {
@@ -212,6 +224,15 @@ function rowToResponse(
     effective_cost_per_hour: effective.cost_per_hour,
     available: row.available,
     trust_payment_forwarder: row.trust_payment_forwarder,
+    time_slots: row.time_slots,
+    cooler_available: row.cooler_available,
+    max_length_in: row.max_length_in,
+    max_width_in: row.max_width_in,
+    max_depth_in: row.max_depth_in,
+    max_weight_lbs: row.max_weight_lbs,
+    pitstop_storage_id: row.pitstop_storage_id,
+    pitstop_auto: row.pitstop_auto,
+    pitstop: row.pitstop,
     driver_trustworthiness: row.driver_trustworthiness ?? 0,
     schedule_active: isZoneScheduleActive(scheduleFields, now),
     created_at: row.created_at.toISOString(),
@@ -309,6 +330,22 @@ function parseRow(
       row.pricing_region_id == null ? null : Number(row.pricing_region_id),
     available: Boolean(row.available ?? true),
     trust_payment_forwarder: Boolean(row.trust_payment_forwarder ?? false),
+    ...capabilityFromRow(row),
+    pitstop_storage_id: row.pitstop_storage_id == null ? null : Number(row.pitstop_storage_id),
+    pitstop_auto: row.pitstop_auto == null ? true : Boolean(row.pitstop_auto),
+    pitstop:
+      row.pitstop_storage_id == null || row.pitstop_name == null
+        ? null
+        : {
+            id: Number(row.pitstop_storage_id),
+            name: String(row.pitstop_name),
+            company_name: String(row.pitstop_company ?? ""),
+            address: String(row.pitstop_address ?? ""),
+            lat: toNullableNum(row.pitstop_lat),
+            lng: toNullableNum(row.pitstop_lng),
+            temperature: String(row.pitstop_temperature ?? "normal"),
+            status: String(row.pitstop_status ?? ""),
+          },
     created_at: new Date(String(row.created_at)),
     updated_at: new Date(String(row.updated_at)),
     driver_trustworthiness: Number(row.driver_trustworthiness ?? 0),
@@ -705,6 +742,7 @@ export async function createDriverZoneFromRequest(
   ownerUserId: number,
   data: CreateDriverZoneRequest
 ): Promise<DriverZoneResponse> {
+  await validateZoneDraftSettings(draftSettingsFrom(data));
   const { cells, boundary } = resolveCellsFromInput(
     data.resolution,
     data.h3_cells,
@@ -713,7 +751,7 @@ export async function createDriverZoneFromRequest(
     data.departure_hub,
     data.arrival_hub
   );
-  return createDriverZone({
+  const created = await createDriverZone({
     owner_user_id: ownerUserId,
     driver_name: data.driver_name,
     zone_name: data.zone_name,
@@ -749,6 +787,22 @@ export async function createDriverZoneFromRequest(
     available: data.available,
     trust_payment_forwarder: data.trust_payment_forwarder,
   });
+  await applyZoneDraftSettings(created.id, draftSettingsFrom(data));
+  return (await getDriverZoneById(created.id, { userId: ownerUserId, role: "driver" })) ?? created;
+}
+
+/** The Draft zone settings carried by a create or update request. */
+function draftSettingsFrom(data: ZoneDraftSettingsInput): ZoneDraftSettingsInput {
+  return {
+    time_slots: data.time_slots,
+    cooler_available: data.cooler_available,
+    max_length_in: data.max_length_in,
+    max_width_in: data.max_width_in,
+    max_depth_in: data.max_depth_in,
+    max_weight_lbs: data.max_weight_lbs,
+    pitstop_storage_id: data.pitstop_storage_id,
+    pitstop_auto: data.pitstop_auto,
+  };
 }
 
 export async function updateDriverZone(
@@ -1080,7 +1134,8 @@ export async function updateDriverZoneFromRequest(
   ctx: ZoneAccessContext,
   data: UpdateDriverZoneRequest
 ): Promise<DriverZoneResponse | null> {
-  return updateDriverZone(id, ctx, {
+  await validateZoneDraftSettings(draftSettingsFrom(data));
+  const updated = await updateDriverZone(id, ctx, {
     driver_name: data.driver_name,
     zone_name: data.zone_name,
     resolution: data.resolution,
@@ -1115,6 +1170,14 @@ export async function updateDriverZoneFromRequest(
     available: data.available,
     trust_payment_forwarder: data.trust_payment_forwarder,
   });
+  if (!updated) return null;
+  const draft = draftSettingsFrom(data);
+  const geometryChanged = data.h3_cells !== undefined || data.boundary !== undefined;
+  if (Object.values(draft).some((value) => value !== undefined) || geometryChanged) {
+    await applyZoneDraftSettings(id, draft);
+    return getDriverZoneById(id, ctx);
+  }
+  return updated;
 }
 
 export async function deleteDriverZone(id: number, ctx: ZoneAccessContext): Promise<boolean> {
@@ -1163,11 +1226,15 @@ export async function setOwnerZonesAvailability(
     );
   }
 
-  const userCheck = await pool.query(`SELECT id, role FROM users WHERE id = $1`, [ownerUserId]);
+  const userCheck = await pool.query(
+    `SELECT id, EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = users.id AND ur.role = 'driver') AS is_driver
+     FROM users WHERE id = $1`,
+    [ownerUserId]
+  );
   if ((userCheck.rowCount ?? 0) === 0) {
     throw new ZoneAvailabilityError("Transporter not found", 404);
   }
-  if (userCheck.rows[0].role !== "driver") {
+  if (!userCheck.rows[0].is_driver) {
     throw new ZoneAvailabilityError("User is not a transporter", 400);
   }
 

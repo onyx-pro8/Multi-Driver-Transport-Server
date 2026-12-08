@@ -24,6 +24,11 @@ function accessCtx(req: AuthenticatedRequest): ZoneAccessContext {
   };
 }
 
+function errorStatus(err: unknown, fallback: number): number {
+  const status = (err as { status?: unknown })?.status;
+  return typeof status === "number" && status >= 400 && status < 600 ? status : fallback;
+}
+
 function requireDriverOrAdmin(ctx: ZoneAccessContext, res: Response): boolean {
   if (ctx.role !== "driver" && ctx.role !== "admin") {
     res.status(403).json({ error: "Only drivers can manage zones" });
@@ -84,7 +89,7 @@ driverZonesRouter.post("/", async (req: AuthenticatedRequest, res: Response) => 
     res.status(201).json(zone);
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to create zone";
-    res.status(400).json({ error: message });
+    res.status(errorStatus(err, 400)).json({ error: message });
   }
 });
 
@@ -108,7 +113,7 @@ driverZonesRouter.put("/:id", async (req: AuthenticatedRequest, res: Response) =
     res.json(zone);
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to update zone";
-    res.status(400).json({ error: message });
+    res.status(errorStatus(err, 400)).json({ error: message });
   }
 });
 

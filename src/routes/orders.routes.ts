@@ -1,3 +1,4 @@
+import { DELIVERY_OPTIONS, PAYMENT_TYPES, TEMPERATURES, TIME_SLOTS } from "../models/mdtms.model";
 import { Router, Response } from "express";
 import { z } from "zod";
 import { AuthenticatedRequest, requireAuth } from "../dependencies/auth.middleware";
@@ -10,7 +11,6 @@ import {
 } from "../schemas/order.schema";
 import {
   OrderError,
-  connectOrderAsSender,
   createOrder,
   createOrderByReceiver,
   getOrderById,
@@ -47,6 +47,13 @@ import {
   OrderStatusError,
 } from "../services/order_status.service";
 import { TRACKING_STATUSES } from "../models/orderTracking.model";
+import {
+  acceptOrder,
+  cancelOrder,
+  createOrderFromProduct,
+  markCollected,
+} from "../services/productOrder.service";
+import { markReadyForCollection, requestRoutes } from "../services/sellerOrder.service";
 
 export const ordersRouter = Router();
 
@@ -66,6 +73,17 @@ const draftPreviewSchema = z.object({
   destination_name: z.string().trim().max(200).optional(),
   destination_address: z.string().trim().max(300).optional(),
   max_depth: z.coerce.number().int().positive().max(20).optional(),
+  // What the package needs, so the preview skips drivers who can't carry it.
+  requirements: z
+    .object({
+      weight_lbs: z.number().positive().max(100_000).nullable().optional(),
+      length_in: z.number().positive().max(100_000).nullable().optional(),
+      width_in: z.number().positive().max(100_000).nullable().optional(),
+      height_in: z.number().positive().max(100_000).nullable().optional(),
+      temperature: z.enum(TEMPERATURES).nullable().optional(),
+      slot: z.enum(TIME_SLOTS).nullable().optional(),
+    })
+    .optional(),
 });
 
 function handle(res: Response, err: unknown) {
@@ -134,6 +152,34 @@ ordersRouter.post(
     }
   }
 );
+
+/** Buyer orders one item from a listing (Draft: Buyer "Send order"). */
+const productOrderSchema = z
+  .object({
+    product_id: z.number().int().positive(),
+    quantity: z.number().positive().max(1_000_000),
+    payment_type: z.enum(PAYMENT_TYPES),
+    shipment_method: z.enum(DELIVERY_OPTIONS),
+    delivery_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD"),
+    delivery_slot: z.enum(TIME_SLOTS),
+    destination_address: z.string().trim().max(300).optional(),
+    destination_lat: latitudeSchema.nullable().optional(),
+    destination_lng: longitudeSchema.nullable().optional(),
+    notes: z.string().trim().max(1000).optional(),
+  })
+  .strict();
+
+ordersRouter.post("/from-product", async (req: AuthenticatedRequest, res: Response) => {
+  const parsed = productOrderSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    return res.status(400).json({ error: "Validation failed", details: parsed.error.flatten().fieldErrors });
+  }
+  try {
+    res.status(201).json(await createOrderFromProduct(req.userId!, parsed.data));
+  } catch (err) {
+    handle(res, err);
+  }
+});
 
 ordersRouter.get("/", async (req: AuthenticatedRequest, res: Response) => {
   try {
@@ -326,10 +372,11 @@ ordersRouter.post("/:id/connect", async (req: AuthenticatedRequest, res: Respons
   }
   const c = ctx(req);
   try {
-    await connectOrderAsSender(id, c);
+    const accepted = await acceptOrder(id, c);
     let routeRecalcWarning: string | null = null;
     try {
-      await recalculateRouteCostsForOrder(id, c);
+      // Pick-up orders have no drivers, so no routes to work out.
+      if (accepted.shipping_method !== "pickup") await recalculateRouteCostsForOrder(id, c);
     } catch (recalcErr) {
       routeRecalcWarning =
         recalcErr instanceof RouteCostError
@@ -359,6 +406,48 @@ ordersRouter.post("/:id/reject", async (req: AuthenticatedRequest, res: Response
   try {
     const order = await rejectOrderAsSender(id, ctx(req), reason);
     res.json(order);
+  } catch (err) {
+    handle(res, err);
+  }
+});
+
+ordersRouter.post("/:id/cancel", async (req: AuthenticatedRequest, res: Response) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id < 1) return res.status(400).json({ error: "Invalid order id" });
+  const reason =
+    req.body && typeof req.body === "object" && typeof req.body.reason === "string" ? req.body.reason : "";
+  try {
+    res.json(await cancelOrder(id, ctx(req), reason));
+  } catch (err) {
+    handle(res, err);
+  }
+});
+
+ordersRouter.post("/:id/collected", async (req: AuthenticatedRequest, res: Response) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id < 1) return res.status(400).json({ error: "Invalid order id" });
+  try {
+    res.json(await markCollected(id, ctx(req)));
+  } catch (err) {
+    handle(res, err);
+  }
+});
+
+ordersRouter.post("/:id/route-request", async (req: AuthenticatedRequest, res: Response) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id < 1) return res.status(400).json({ error: "Invalid order id" });
+  try {
+    res.json(await requestRoutes(id, ctx(req)));
+  } catch (err) {
+    handle(res, err);
+  }
+});
+
+ordersRouter.post("/:id/ready-for-collection", async (req: AuthenticatedRequest, res: Response) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id < 1) return res.status(400).json({ error: "Invalid order id" });
+  try {
+    res.json(await markReadyForCollection(id, ctx(req)));
   } catch (err) {
     handle(res, err);
   }

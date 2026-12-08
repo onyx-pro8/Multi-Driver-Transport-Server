@@ -69,7 +69,8 @@ function resolveTransporterId(
 
 async function assertTransporterExists(transporterId: number): Promise<void> {
   const result = await pool.query(
-    `SELECT id FROM users WHERE id = $1 AND role = 'driver'`,
+    `SELECT id FROM users WHERE id = $1
+       AND EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = users.id AND ur.role = 'driver')`,
     [transporterId]
   );
   if (result.rowCount === 0) {

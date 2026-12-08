@@ -17,6 +17,10 @@ export interface UserRow {
   lng: number | null;
   trustworthiness: number;
   is_active: boolean;
+  /** Every participant role this account holds (includes the active `role`). */
+  roles: UserRole[];
+  szp_subject_id: string | null;
+  roles_chosen: boolean;
   created_at: Date;
   updated_at: Date;
 }
@@ -33,6 +37,11 @@ export interface PublicUser {
   lng: number | null;
   trustworthiness: number;
   is_active: boolean;
+  roles: UserRole[];
+  /** True when the account signs in with Safe Zone Patrol. */
+  szp_linked: boolean;
+  /** False until a new Safe Zone Patrol account has picked its participant roles. */
+  roles_chosen: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -62,6 +71,9 @@ export function toPublicUser(row: UserRow): PublicUser {
     lng: row.lng,
     trustworthiness: row.trustworthiness,
     is_active: row.is_active,
+    roles: row.roles,
+    szp_linked: Boolean(row.szp_subject_id),
+    roles_chosen: row.roles_chosen,
     created_at: row.created_at.toISOString(),
     updated_at: row.updated_at.toISOString(),
   };

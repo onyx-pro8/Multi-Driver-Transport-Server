@@ -1,4 +1,5 @@
 import { Router, Response } from "express";
+import { logAdminAction } from "../services/adminAudit.service";
 import { z } from "zod";
 import { AuthenticatedRequest, requireAuth } from "../dependencies/auth.middleware";
 import {
@@ -55,7 +56,37 @@ pricingRouter.patch("/config", async (req: AuthenticatedRequest, res: Response) 
     return res.status(400).json({ error: "Provide at least one setting to update" });
   }
   try {
-    res.json(await updatePricingConfig(parsed.data));
+    const before = await getPricingConfig();
+    const after = await updatePricingConfig(parsed.data);
+    const labels: Record<string, string> = {
+      booking_fee_rate: "booking fee",
+      land_speed_kmh: "land speed",
+      pff_factor: "Pay to Forwarder factor",
+    };
+    const changed = Object.keys(labels).filter(
+      (key) =>
+        JSON.stringify((before as unknown as Record<string, unknown>)[key]) !==
+        JSON.stringify((after as unknown as Record<string, unknown>)[key])
+    );
+    if (changed.length > 0) {
+      await logAdminAction({
+        adminId: req.userId!,
+        targetType: "settings",
+        targetId: null,
+        action: "pricing.update",
+        summary: `Changed ${changed.map((key) => labels[key]).join(", ")}`,
+        details: Object.fromEntries(
+          changed.map((key) => [
+            key,
+            {
+              from: (before as unknown as Record<string, unknown>)[key],
+              to: (after as unknown as Record<string, unknown>)[key],
+            },
+          ])
+        ),
+      });
+    }
+    res.json(after);
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to update pricing config";
     res.status(400).json({ error: message });

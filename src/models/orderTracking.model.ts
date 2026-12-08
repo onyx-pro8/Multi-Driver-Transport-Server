@@ -9,6 +9,7 @@ export const TRACKING_STATUSES = [
   "IN_TRANSIT",
   "PAYMENT_DELIVERED",
   "DELIVERED",
+  "CANCELLED",
 ] as const;
 export type TrackingStatus = (typeof TRACKING_STATUSES)[number];
 

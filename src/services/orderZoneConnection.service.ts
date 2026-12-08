@@ -1,3 +1,12 @@
+import {
+  capabilityFromRow,
+  resolveHandoverPitstops,
+  zoneCapabilityIssues,
+  packageRequirementsFromOrder,
+  type PackageRequirements,
+  type PitStopSummary,
+  type ZoneCapability,
+} from "./zoneCapability.service";
 import { cellToLatLng, isValidCell, latLngToCell } from "h3-js";
 import { pool } from "../database";
 import type {
@@ -102,6 +111,10 @@ export interface OrderDraftPreviewInput {
   extra_hops?: number;
   /** ISO datetime for schedule-aware route preview (defaults to now). */
   schedule_at?: string;
+  /** Size, weight, temperature and slot the shipment needs; zones that can't carry it are skipped. */
+  requirements?: PackageRequirements;
+  /** The order being routed: adds the extra links its accepted extension requests created. */
+  order_id?: number;
 }
 
 export interface OrderDraftZoneSummary {
@@ -169,6 +182,8 @@ export interface OrderDraftChain {
   zone_ids: number[];
   connection_ids: number[];
   hops: number;
+  /** Pit-Stop at each handover between consecutive zones (null = transfer cell). */
+  handover_pitstops?: (PitStopSummary | null)[];
 }
 
 /**
@@ -247,6 +262,15 @@ export interface OrderDraftPreview {
   gap: OrderDraftGap | null;
   /** Zones covering pickup/destination that exist but are outside their operating window. */
   schedule_inactive_zones: ScheduleInactiveZone[];
+  /** Zones left out because they can't carry this package (size, weight, cooler, slot). */
+  capability_excluded_zones: CapabilityExcludedZone[];
+}
+
+export interface CapabilityExcludedZone {
+  zone_id: number;
+  zone_name: string;
+  transport_name: string;
+  reasons: string[];
 }
 
 export interface ScheduleInactiveZone {
@@ -299,6 +323,7 @@ interface ZoneMeta {
   currency: string;
   trust_payment_forwarder: boolean;
   driver_trustworthiness: number;
+  capability: ZoneCapability;
 }
 
 interface ConnectionRow {
@@ -387,6 +412,7 @@ function mapRowToZoneMeta(row: Record<string, unknown>): ZoneMeta {
     currency: row.currency == null ? "USD" : String(row.currency),
     trust_payment_forwarder: Boolean(row.trust_payment_forwarder),
     driver_trustworthiness: Number(row.driver_trustworthiness ?? 0),
+    capability: capabilityFromRow(row),
   };
 }
 
@@ -434,6 +460,8 @@ async function loadAllAvailableZoneMeta(): Promise<ZoneMeta[]> {
             z.operating_start_time, z.operating_end_time,
             z.base_fee, z.cost_per_km, z.cost_per_hour, z.currency,
             z.trust_payment_forwarder,
+            z.time_slots, z.cooler_available, z.max_length_in, z.max_width_in,
+            z.max_depth_in, z.max_weight_lbs,
             COALESCE(u.trustworthiness, 0) AS driver_trustworthiness,
             u.full_name AS transport_name
      FROM driver_zones z
@@ -515,14 +543,37 @@ async function findCoveringZoneIdsSql(lat: number, lng: number): Promise<Set<num
   return new Set(result.rows.map((r) => Number(r.id)));
 }
 
-async function loadConnections(): Promise<ConnectionRow[]> {
+/**
+ * Links that exist for one order only: a driver who accepted a
+ * SEGMENT-EXTENSION-REQUEST carries the package across a gap to the next
+ * zone. They get negative ids so they never clash with `zone_connections`.
+ */
+async function loadOrderZoneLinks(orderId: number): Promise<ConnectionRow[]> {
+  const result = await pool.query(
+    `SELECT id, zone_a_id, zone_b_id, transfer_cells FROM order_zone_links WHERE order_id = $1`,
+    [orderId]
+  );
+  return result.rows.map((row) => ({
+    id: -Number(row.id),
+    zone_a_id: Number(row.zone_a_id),
+    zone_b_id: Number(row.zone_b_id),
+    connection_type: "overlap" as ConnectionType,
+    transfer_cells: parseCellsJsonb(row.transfer_cells),
+    adjacent_cell_pairs: [],
+    hub_role_a: null,
+    hub_role_b: null,
+  }));
+}
+
+async function loadConnections(orderId?: number): Promise<ConnectionRow[]> {
+  const extra = orderId ? await loadOrderZoneLinks(orderId) : [];
   const result = await pool.query(
     `SELECT id, zone_a_id, zone_b_id, connection_type,
             transfer_cells, adjacent_cell_pairs, hub_role_a, hub_role_b
      FROM zone_connections
      WHERE is_active = TRUE`
   );
-  return result.rows.map((row) => ({
+  return [...extra, ...result.rows.map((row) => ({
     id: Number(row.id),
     zone_a_id: Number(row.zone_a_id),
     zone_b_id: Number(row.zone_b_id),
@@ -531,7 +582,7 @@ async function loadConnections(): Promise<ConnectionRow[]> {
     adjacent_cell_pairs: parsePairsJsonb(row.adjacent_cell_pairs),
     hub_role_a: (row.hub_role_a == null ? null : String(row.hub_role_a)) as HubRole | null,
     hub_role_b: (row.hub_role_b == null ? null : String(row.hub_role_b)) as HubRole | null,
-  }));
+  }))];
 }
 
 function pickZones(ids: Set<number>, byId: Map<number, ZoneMeta>): ZoneMeta[] {
@@ -1400,13 +1451,27 @@ export async function previewOrderZoneConnectionsByCoordinates(
   // round-trip, so wall-time should be dominated by the slowest.
   const [allZones, allConnections, pickupIdsRaw, destIdsRaw] = await Promise.all([
     loadAllAvailableZoneMeta(),
-    loadConnections(),
+    loadConnections(input.order_id),
     findCoveringZoneIdsSql(input.source_lat, input.source_lng),
     findCoveringZoneIdsSql(input.destination_lat, input.destination_lng),
   ]);
 
   const now = resolveScheduleAt(input.schedule_at);
-  const zones = allZones.filter((z) => isZoneScheduleActive(zoneMetaScheduleFields(z), now));
+  const capabilityExcluded: CapabilityExcludedZone[] = [];
+  const zones = allZones.filter((z) => {
+    if (!isZoneScheduleActive(zoneMetaScheduleFields(z), now)) return false;
+    const reasons = zoneCapabilityIssues(z.capability, input.requirements);
+    if (reasons.length === 0) return true;
+    if (pickupIdsRaw.has(z.id) || destIdsRaw.has(z.id) || capabilityExcluded.length < 50) {
+      capabilityExcluded.push({
+        zone_id: z.id,
+        zone_name: z.zone_name,
+        transport_name: z.transport_name,
+        reasons,
+      });
+    }
+    return false;
+  });
   const allZonesById = new Map(allZones.map((z) => [z.id, z]));
   const activeZoneIds = new Set(zones.map((z) => z.id));
   const scheduleInactiveZones = buildScheduleInactiveZones(
@@ -1601,10 +1666,27 @@ export async function previewOrderZoneConnectionsByCoordinates(
     is_connected_to_destination: isConnected,
     status,
     message,
-    possible_connection_chains: chains,
+    possible_connection_chains: await withHandoverPitstops(chains),
     gap,
     schedule_inactive_zones: scheduleInactiveZones,
+    capability_excluded_zones: capabilityExcluded,
   };
+}
+
+/** Attach the Pit-Stop at each handover so senders and drivers see where packages change hands. */
+async function withHandoverPitstops(chains: OrderDraftChain[]): Promise<OrderDraftChain[]> {
+  if (chains.length === 0) return chains;
+  try {
+    return await Promise.all(
+      chains.map(async (chain) => ({
+        ...chain,
+        handover_pitstops: await resolveHandoverPitstops(chain.zone_ids),
+      }))
+    );
+  } catch (err) {
+    console.error("[routes] handover Pit-Stop lookup failed:", err);
+    return chains;
+  }
 }
 
 /**
@@ -1652,6 +1734,8 @@ export async function previewOrderZoneConnectionsForOrder(
       destination_address: order.sender_address,
       max_depth: DEFAULT_PREVIEW_MAX_DEPTH,
       schedule_at: order.route_schedule_at ?? undefined,
+      requirements: paymentRouteRequirements(order),
+      order_id: order.id,
     });
     if (paymentPreview.is_connected_to_destination) {
       return {
@@ -1674,5 +1758,17 @@ export async function previewOrderZoneConnectionsForOrder(
     destination_address: order.destination_address,
     max_depth: DEFAULT_PREVIEW_MAX_DEPTH,
     schedule_at: order.route_schedule_at ?? undefined,
+    requirements: packageRequirementsFromOrder(order),
+    order_id: order.id,
   });
+}
+
+/**
+ * The PFF payment route carries a payment package, not the goods: only the
+ * delivery slot applies to it.
+ */
+export function paymentRouteRequirements(order: object): PackageRequirements {
+  const deliverySlot = (order as { delivery_slot?: unknown }).delivery_slot;
+  const { slot } = packageRequirementsFromOrder({ delivery_slot: deliverySlot });
+  return { slot };
 }

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { segmentNeedsCostEntry, segmentNeedsRecalculation } from "../models/routeCost.model";
 import {
   calculatePackageFactor,
+  calculateSegmentCost,
   calculateTotalCost,
   calculateTravelCost,
   calculateWaitingCost,
@@ -89,6 +90,54 @@ describe("cost components", () => {
     assert.equal(subTotal, 35);
     assert.equal(bookingFee, 0.7);
     assert.equal(total, 35.7);
+  });
+});
+
+describe("driver minimum fee", () => {
+  const segment = {
+    segment_index: 0,
+    transporter_id: 1,
+    from_node_id: "sender",
+    to_node_id: "receiver",
+    transport_method: "land",
+    from_zone_id: 10,
+    to_zone_id: 10,
+    zone_ids: [10],
+    forward_zone_index: 0,
+  };
+  const order = {
+    package_type: null,
+    packages: [],
+    package_factor: null,
+    sender_lat: 43.645,
+    sender_lng: -79.405,
+    destination_lat: 43.65,
+    destination_lng: -79.4,
+  };
+  const rate = { currency: "USD", base_fee: 1, cost_per_km: 0.5, cost_per_hour: null };
+  const base = {
+    segment,
+    order,
+    rate,
+    zoneCoords: new Map(),
+    distanceOverride: { distance_h3_cells: null, distance_km: 2 },
+    bookingFeeRate: 0.05,
+  };
+
+  it("raises a system price to the minimum", () => {
+    const cost = calculateSegmentCost({ ...base, minimumFee: 4 });
+    assert.equal(cost.final_cost, 4);
+    assert.equal(cost.calculation_breakdown?.minimum_fee, 4);
+    // The platform's booking fee stays as calculated; the driver's share grows.
+    assert.equal(cost.calculation_breakdown?.booking_fee, 0.05);
+    assert.equal(cost.calculation_breakdown?.sub_total, 3.95);
+  });
+
+  it("leaves a higher price alone", () => {
+    // Base 1 × default package factor 0.05, plus 2 km × 0.5, plus 5% booking fee.
+    const cost = calculateSegmentCost({ ...base, minimumFee: 1 });
+    assert.equal(cost.final_cost, 1.1);
+    assert.equal(cost.calculation_breakdown?.minimum_fee, undefined);
   });
 });
 

@@ -5,6 +5,25 @@ import { SCHEDULE_PATTERNS } from "../models/zoneSchedule.model";
 import { pricingModeSchema } from "./pricingRegion.schema";
 import { resolutionSchema } from "./h3.schema";
 import { latLngPointSchema } from "./h3Polygon.schema";
+import { TIME_SLOTS } from "../models/mdtms.model";
+import type { TimeSlot } from "../models/mdtms.model";
+import type { ZonePitStop } from "../models/driverZone.model";
+
+/** Draft zone settings: slots, cooler, package limits and Pit-Stop. */
+const packageLimit = z.preprocess(
+  (val) => (val === "" ? null : val),
+  z.number().positive("must be more than 0").max(100_000).nullable().optional()
+);
+export const zoneDraftFields = {
+  time_slots: z.array(z.enum(TIME_SLOTS)).min(1, "choose at least one time slot").max(4).optional(),
+  cooler_available: z.boolean().optional(),
+  max_length_in: packageLimit,
+  max_width_in: packageLimit,
+  max_depth_in: packageLimit,
+  max_weight_lbs: packageLimit,
+  pitstop_storage_id: z.number().int().positive().nullable().optional(),
+  pitstop_auto: z.boolean().optional(),
+};
 
 export const transportModeSchema = z.preprocess(
   (val) => (typeof val === "string" ? val.trim().toLowerCase() : val),
@@ -168,6 +187,7 @@ const zoneBaseFields = {
   pricing_region_id: z.coerce.number().int().positive().optional().nullable(),
   available: z.boolean(),
   trust_payment_forwarder: z.boolean(),
+  ...zoneDraftFields,
 };
 
 function refinePricingFields(
@@ -321,6 +341,7 @@ export const updateDriverZoneSchema = z
     pricing_region_id: z.coerce.number().int().positive().optional().nullable(),
     available: z.boolean().optional(),
     trust_payment_forwarder: z.boolean().optional(),
+    ...zoneDraftFields,
   })
   .refine((data) => Object.keys(data).length > 0, {
     message: "at least one field must be provided for update",
@@ -397,6 +418,15 @@ export interface DriverZoneResponse {
   effective_cost_per_hour?: number | null;
   available: boolean;
   trust_payment_forwarder: boolean;
+  time_slots: TimeSlot[];
+  cooler_available: boolean;
+  max_length_in: number | null;
+  max_width_in: number | null;
+  max_depth_in: number | null;
+  max_weight_lbs: number | null;
+  pitstop_storage_id: number | null;
+  pitstop_auto: boolean;
+  pitstop: ZonePitStop | null;
   driver_trustworthiness?: number;
   /** True when the zone schedule is complete and the current time is within the window. */
   schedule_active?: boolean;

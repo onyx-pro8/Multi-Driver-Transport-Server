@@ -2,7 +2,10 @@ import { Response, Router } from "express";
 import { pool } from "../database";
 import { AuthenticatedRequest, requireAuth } from "../dependencies/auth.middleware";
 import { DriverZoneResponse } from "../schemas/driverZone.schema";
+import { getDashboardOverview } from "../services/dashboard.service";
+import { listTrackedDeliveries } from "../services/delivery.service";
 import { listDriverZones } from "../services/driverZone.service";
+import { providerStorageSummary } from "../services/pitstop.service";
 
 export const dashboardRouter = Router();
 
@@ -42,11 +45,11 @@ dashboardRouter.get("/stats", async (req: AuthenticatedRequest, res: Response) =
       const [orders, drivers, receivers] = await Promise.all([
         pool.query(
           `SELECT status, COUNT(*)::int AS count
-           FROM orders WHERE sender_user_id = $1 GROUP BY status`,
+           FROM orders WHERE sender_user_id = $1 AND deleted_at IS NULL GROUP BY status`,
           [userId]
         ),
-        pool.query(`SELECT COUNT(*)::int AS c FROM users WHERE role = 'driver' AND is_active`),
-        pool.query(`SELECT COUNT(*)::int AS c FROM users WHERE role = 'receiver' AND is_active`),
+        pool.query(`SELECT COUNT(DISTINCT u.id)::int AS c FROM users u JOIN user_roles ur ON ur.user_id = u.id AND ur.role = 'driver' WHERE u.is_active`),
+        pool.query(`SELECT COUNT(DISTINCT u.id)::int AS c FROM users u JOIN user_roles ur ON ur.user_id = u.id AND ur.role = 'receiver' WHERE u.is_active`),
       ]);
       const counts: Record<string, number> = { submitted: 0, delivering: 0, received: 0 };
       orders.rows.forEach((r) => (counts[String(r.status)] = Number(r.count)));
@@ -60,10 +63,15 @@ dashboardRouter.get("/stats", async (req: AuthenticatedRequest, res: Response) =
       return;
     }
 
+    if (role === "pitstop") {
+      res.json({ role, storage_counts: await providerStorageSummary(userId) });
+      return;
+    }
+
     // receiver
     const orders = await pool.query(
       `SELECT status, COUNT(*)::int AS count
-       FROM orders WHERE receiver_user_id = $1 GROUP BY status`,
+       FROM orders WHERE receiver_user_id = $1 AND deleted_at IS NULL GROUP BY status`,
       [userId]
     );
     const counts: Record<string, number> = { submitted: 0, delivering: 0, received: 0 };
@@ -76,6 +84,27 @@ dashboardRouter.get("/stats", async (req: AuthenticatedRequest, res: Response) =
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to load dashboard stats";
     res.status(500).json({ error: message });
+  }
+});
+
+/** One dashboard per role: figures, what needs the person now, latest work. */
+dashboardRouter.get("/overview", async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    res.json(await getDashboardOverview({ userId: req.userId!, role: req.userRole ?? "sender" }));
+  } catch (err) {
+    console.error("[dashboard] overview", err);
+    res.status(500).json({ error: "Could not load the dashboard" });
+  }
+});
+
+/** Track deliveries: orders on a confirmed route the viewer follows. */
+dashboardRouter.get("/deliveries", async (req: AuthenticatedRequest, res: Response) => {
+  const q = typeof req.query.q === "string" ? req.query.q.slice(0, 100) : undefined;
+  try {
+    res.json(await listTrackedDeliveries({ userId: req.userId!, role: req.userRole ?? "sender" }, { q }));
+  } catch (err) {
+    console.error("[dashboard] deliveries", err);
+    res.status(500).json({ error: "Could not load deliveries" });
   }
 });
 

@@ -1,6 +1,6 @@
 import { pool } from "../database";
 import { PublicUser, UserRow, toPublicUser } from "../models/user.model";
-import { normalizeRole, type UserRole } from "../models/userRole.model";
+import { isUserRole, normalizeRole, type UserRole } from "../models/userRole.model";
 import {
   ForgotPasswordRequest,
   LoginRequest,
@@ -26,11 +26,13 @@ export class AuthError extends Error {
   }
 }
 
-const USER_SELECT = `
-  SELECT id, full_name, company_name, email, hashed_password, role, phone, address,
-         lat, lng, trustworthiness, is_active, created_at, updated_at
-  FROM users
+const USER_COLUMNS = `
+  id, full_name, company_name, email, hashed_password, role, phone, address,
+  lat, lng, trustworthiness, is_active, szp_subject_id, roles_chosen, created_at, updated_at,
+  ARRAY(SELECT ur.role FROM user_roles ur WHERE ur.user_id = users.id ORDER BY ur.role) AS roles
 `;
+
+const USER_SELECT = `SELECT ${USER_COLUMNS} FROM users`;
 
 function toNullableNumber(value: unknown): number | null {
   if (value === null || value === undefined) return null;
@@ -40,6 +42,10 @@ function toNullableNumber(value: unknown): number | null {
 
 export function rowToUser(row: Record<string, unknown>): UserRow {
   const role: UserRole = normalizeRole(row.role);
+  const heldRoles = Array.isArray(row.roles)
+    ? (row.roles as unknown[]).filter(isUserRole)
+    : [];
+  if (!heldRoles.includes(role)) heldRoles.push(role);
   return {
     id: Number(row.id),
     full_name: String(row.full_name),
@@ -53,12 +59,15 @@ export function rowToUser(row: Record<string, unknown>): UserRow {
     lng: toNullableNumber(row.lng),
     trustworthiness: Number(row.trustworthiness ?? 0),
     is_active: Boolean(row.is_active),
+    roles: heldRoles,
+    szp_subject_id: row.szp_subject_id == null ? null : String(row.szp_subject_id),
+    roles_chosen: row.roles_chosen == null ? true : Boolean(row.roles_chosen),
     created_at: new Date(String(row.created_at)),
     updated_at: new Date(String(row.updated_at)),
   };
 }
 
-async function findUserByEmail(email: string): Promise<UserRow | null> {
+export async function findUserByEmail(email: string): Promise<UserRow | null> {
   const result = await pool.query(
     `${USER_SELECT} WHERE LOWER(email) = LOWER($1)`,
     [email]
@@ -99,8 +108,12 @@ export async function ensureAdminUser(): Promise<void> {
 
   if (!existing) {
     await pool.query(
-      `INSERT INTO users (full_name, company_name, email, hashed_password, role, phone, address)
-       VALUES ($1, '', $2, $3, 'admin', '', '')`,
+      `WITH created AS (
+         INSERT INTO users (full_name, company_name, email, hashed_password, role, phone, address)
+         VALUES ($1, '', $2, $3, 'admin', '', '')
+         RETURNING id
+       )
+       INSERT INTO user_roles (user_id, role) SELECT id, 'admin' FROM created`,
       [fullName, email, hashed]
     );
     console.log(`[auth] bootstrap admin created: ${email}`);
@@ -115,6 +128,10 @@ export async function ensureAdminUser(): Promise<void> {
          updated_at = NOW()
      WHERE id = $2`,
     [hashed, existing.id]
+  );
+  await pool.query(
+    `INSERT INTO user_roles (user_id, role) VALUES ($1, 'admin') ON CONFLICT DO NOTHING`,
+    [existing.id]
   );
   console.log(`[auth] bootstrap admin synced: ${email}`);
 }
@@ -136,12 +153,17 @@ export async function registerUser(input: RegisterRequest): Promise<AuthResponse
   const result = await pool.query(
     `INSERT INTO users (full_name, company_name, email, hashed_password, role, phone, address, lat, lng)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-     RETURNING id, full_name, company_name, email, hashed_password, role, phone, address,
-               lat, lng, trustworthiness, is_active, created_at, updated_at`,
+     RETURNING id`,
     [input.full_name, companyName, input.email, hashed, role, input.phone, address, lat, lng]
   );
+  const newId = Number(result.rows[0].id);
+  await pool.query(
+    `INSERT INTO user_roles (user_id, role) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+    [newId, role]
+  );
 
-  const user = rowToUser(result.rows[0]);
+  const user = await getUserById(newId);
+  if (!user) throw new AuthError("Failed to load the new account", 500);
   const tokens = await issueTokenPair(user.id, user.email);
   return { user: toPublicUser(user), tokens };
 }

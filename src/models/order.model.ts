@@ -55,7 +55,38 @@ export interface OrderRow {
   updated_at: Date;
 }
 
-export interface OrderResponse {
+/** Present on every order; `product` is set when the order came from a listing. */
+export interface ProductOrderFields {
+  product: {
+    product_id: number | null;
+    name: string;
+    unit: string;
+    category: string | null;
+    image_url: string | null;
+    quantity: number;
+    unit_price: number | null;
+    goods_total: number | null;
+    currency: string;
+  } | null;
+  delivery_date: string | null;
+  delivery_slot: string | null;
+  temperature: string | null;
+  payment_status: "unpaid" | "paid" | "refunded";
+  stock_held: boolean;
+  cancelled_at: string | null;
+  cancel_reason: string | null;
+  /** Pit-Stop storage fees added to the order (released bookings). */
+  storage_fee: number;
+  /** When the seller or admin recorded the goods payment, and any refund. */
+  paid_at: string | null;
+  refunded_at: string | null;
+  payment_note: string | null;
+  /** Only admins see deleted orders: when it was deleted, and why. */
+  deleted_at: string | null;
+  delete_reason: string | null;
+}
+
+export interface OrderResponse extends ProductOrderFields {
   id: number;
   sender_user_id: number;
   receiver_user_id: number;

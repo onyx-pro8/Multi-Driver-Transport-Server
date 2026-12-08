@@ -27,6 +27,8 @@ export interface SegmentCostBreakdown {
   booking_fee_rate: number;
   booking_fee: number;
   total_cost: number;
+  /** Set when the driver's minimum fee raised the price; the driver's share grows to meet it. */
+  minimum_fee?: number;
 }
 
 export interface RouteSegmentCostRow {
@@ -169,6 +171,14 @@ export interface OrderDraftGapSummary {
   message: string;
 }
 
+/** A driver who said no to an order (would not price it, rejected or did not answer). */
+export interface DeclinedDriverSummary {
+  driver_id: number;
+  driver_name: string;
+  kind: "price" | "route" | "timeout";
+  reason: string | null;
+}
+
 export interface OrderRouteCostComparisonResponse {
   order_id: number;
   currency: string;
@@ -193,6 +203,8 @@ export interface OrderRouteCostComparisonResponse {
   is_payment_route_complete?: boolean;
   is_goods_route_complete?: boolean;
   gap: OrderDraftGapSummary | null;
+  /** Drivers who said no to this order; routes through them cannot be chosen. */
+  declined_drivers: DeclinedDriverSummary[];
 }
 
 export interface AffectedRouteRef {

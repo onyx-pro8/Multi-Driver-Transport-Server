@@ -1,3 +1,4 @@
+import { packageRequirementsFromOrder } from "./zoneCapability.service";
 import { pool } from "../database";
 import { isTrackingStatus } from "../models/orderTracking.model";
 import type {
@@ -21,6 +22,7 @@ import {
   RouteCostError,
   calculateRouteCost,
   getRouteCostSummary,
+  loadDeclinedDrivers,
 } from "./routeCost.service";
 import type { ScheduleInactiveZoneSummary } from "../models/routeCost.model";
 import {
@@ -36,6 +38,7 @@ import {
   parseScheduleFromRow,
 } from "./zoneSchedule.service";
 import { parsePaymentPackagesFromStorage } from "../models/paymentPackage.model";
+import { sizeInches } from "../utils/format";
 
 function parseJsonIntArray(raw: unknown): number[] {
   if (raw == null) return [];
@@ -231,6 +234,15 @@ export async function selectRoute(
   if (order.tracking_status === "REJECTED") {
     throw new RouteConfirmationError("This shipment request was rejected", 400);
   }
+  if (order.tracking_status === "CANCELLED") {
+    throw new RouteConfirmationError("This order was cancelled", 409);
+  }
+  if (order.tracking_status === "AWAITING_CONNECT") {
+    throw new RouteConfirmationError("Accept the order before choosing a route", 409);
+  }
+  if (order.shipping_method === "pickup") {
+    throw new RouteConfirmationError("The buyer picks this order up, so it has no route", 409);
+  }
 
   const isPff = isPffPaymentMethod(order.payment_method);
   const routePurposeRaw =
@@ -251,7 +263,27 @@ export async function selectRoute(
     throw new RouteConfirmationError("Only the sender can select the route", 403);
   }
 
-  await calculateRouteCost(routeId, ctx);
+  const costed = await calculateRouteCost(routeId, ctx);
+  // Draft: the seller picks a route once every driver on it has a price, so
+  // the buyer's delivery fee is known before the drivers commit.
+  if (order.product) {
+    const waiting = costed.segments.filter((s) => s.final_cost == null);
+    if (waiting.length > 0) {
+      const names = [...new Set(waiting.map((s) => s.transporter_name).filter(Boolean))];
+      throw new RouteConfirmationError(
+        `Wait for ${names.length ? names.join(", ") : "every driver"} to send a price before choosing this route`,
+        409,
+      );
+    }
+    const declined = await loadDeclinedDrivers(orderId);
+    const refused = declined.filter((d) => costed.segments.some((s) => s.transporter_id === d.driver_id));
+    if (refused.length > 0) {
+      throw new RouteConfirmationError(
+        `${refused.map((d) => d.driver_name).join(", ")} said no to this order. Choose a route without them.`,
+        409,
+      );
+    }
+  }
 
   const client = await pool.connect();
   try {
@@ -288,6 +320,12 @@ export async function selectRoute(
            OR r.route_purpose = $3
          )`,
       [orderId, routeId, selectionPurpose],
+    );
+
+    await client.query(
+      `UPDATE segment_change_requests SET status = 'withdrawn', responded_at = NOW()
+       WHERE order_id = $1 AND route_id <> $2 AND status = 'pending'`,
+      [orderId, routeId],
     );
 
     await client.query(
@@ -374,7 +412,7 @@ export async function sendConfirmationToTransporters(
 
   const segments = (
     await pool.query(
-      `SELECT id, transporter_id FROM route_segment_costs WHERE route_id = $1 ORDER BY segment_index`,
+      `SELECT id, transporter_id, segment_index FROM route_segment_costs WHERE route_id = $1 ORDER BY segment_index`,
       [routeId]
     )
   ).rows;
@@ -426,8 +464,9 @@ export async function sendConfirmationToTransporters(
       user_id: transporterId,
       order_id: orderId,
       type: "confirmation_request",
-      title: "Route confirmation requested",
-      body: `You have a new segment confirmation request for shipment #${orderId}. Review and accept or reject in your workspace.`,
+      title: `Shipment #${orderId}: confirm your segment`,
+      body: `A seller chose a route with your segment ${Number(seg.segment_index) + 1} on shipment #${orderId}. Accept, ask for a change or reject it in your Response inbox.`,
+      link: "/inbox",
     }).catch((err) => console.error("[notifications] confirmation_request failed:", err));
   }
 }
@@ -459,6 +498,13 @@ export async function confirmSegment(
   const effectiveTransporterId = ctx.role === "admin" ? transporterId : ctx.userId;
   const seg = await assertSegmentTransporter(segmentId, effectiveTransporterId);
   const routeId = Number(seg.route_id);
+  const orderState = await pool.query(
+    `SELECT o.tracking_status FROM order_routes r JOIN orders o ON o.id = r.order_id WHERE r.id = $1`,
+    [routeId]
+  );
+  if (orderState.rows[0]?.tracking_status === "CANCELLED") {
+    throw new RouteConfirmationError("This order was cancelled", 409);
+  }
 
   await pool.query(
     `UPDATE segment_confirmations
@@ -470,6 +516,12 @@ export async function confirmSegment(
     `UPDATE route_confirmation_requests
      SET status = 'accepted', responded_at = NOW()
      WHERE segment_id = $1`,
+    [segmentId]
+  );
+  // Accepting on the current terms drops any change the driver still had open.
+  await pool.query(
+    `UPDATE segment_change_requests SET status = 'withdrawn', responded_at = NOW()
+     WHERE segment_id = $1 AND status = 'pending'`,
     [segmentId]
   );
 
@@ -542,6 +594,11 @@ export async function rejectSegment(
      SET status = 'rejected', payment_status = 'not_required', updated_at = NOW()
      FROM order_routes r
      WHERE r.id = $1 AND rs.selected_route_id = r.id AND rs.order_id = r.order_id`,
+    [routeId],
+  );
+  await pool.query(
+    `UPDATE segment_change_requests SET status = 'withdrawn', responded_at = NOW()
+     WHERE route_id = $1 AND status = 'pending'`,
     [routeId],
   );
 
@@ -684,6 +741,23 @@ export async function finalizeRouteIfAllConfirmed(routeId: number): Promise<void
   const orderId = Number(orderResult.rows[0].order_id);
   const isPff = isPffPaymentMethod(String(orderResult.rows[0].payment_method ?? ""));
 
+  if (selectionStatus === "confirmed") {
+    // "You won this shipment" in each driver's inbox. Loaded here to avoid an import cycle.
+    try {
+      const { createShipmentMessages } = await import("./driverInbox.service");
+      await createShipmentMessages(routeId);
+    } catch (err) {
+      console.error("[driver-inbox] shipment messages failed:", err);
+    }
+    // Book the Pit-Stop at each hand-over, in case the next driver is late.
+    try {
+      const { reservePitstopsForRoute } = await import("./pitstopBooking.service");
+      await reservePitstopsForRoute(routeId);
+    } catch (err) {
+      console.error("[pitstop] booking hand-over Pit-Stops failed:", err);
+    }
+  }
+
   if (isPff) {
     await tryFinalizePffOrder(orderId);
     return;
@@ -761,7 +835,7 @@ function formatOrderPackageDimensions(row: Record<string, unknown>): string | nu
     row.package_width != null &&
     row.package_height != null
   ) {
-    return `${row.package_length} × ${row.package_width} × ${row.package_height} in`;
+    return sizeInches(row.package_length, row.package_width, row.package_height);
   }
   const dims = row.dimensions;
   return dims != null && String(dims).trim() !== "" ? String(dims) : null;
@@ -848,6 +922,8 @@ async function loadScheduleInactiveZonesForOrder(
         row.route_schedule_at != null
           ? new Date(String(row.route_schedule_at)).toISOString()
           : undefined,
+      requirements: packageRequirementsFromOrder(row),
+      order_id: row.order_id != null ? Number(row.order_id) : undefined,
     });
     return preview.schedule_inactive_zones ?? [];
   } catch {
@@ -863,10 +939,10 @@ export async function listTransporterConfirmations(
   }
 
   const params: unknown[] = [];
-  let transporterFilter = "";
+  let transporterFilter = "WHERE o.deleted_at IS NULL";
   if (ctx.role === "driver") {
     params.push(ctx.userId);
-    transporterFilter = `WHERE sc.transporter_id = $${params.length}`;
+    transporterFilter += ` AND sc.transporter_id = $${params.length}`;
   }
 
   const initialResult = await pool.query(

@@ -30,6 +30,7 @@ const TRANSITIONS: Record<TrackingStatus, TrackingStatus[]> = {
   IN_TRANSIT: ["DELIVERED", "PAYMENT_DELIVERED"],
   PAYMENT_DELIVERED: ["PICKUP_AVAILABLE"],
   DELIVERED: [],
+  CANCELLED: [],
 };
 
 export function validateStatusTransition(
@@ -252,7 +253,7 @@ export async function updateOrderStatus(
         await addStatusHistory(orderId, "GOODS_READY", ctx.userId);
         await syncLegacyOrderStatus(orderId, "PICKUP_AVAILABLE");
 
-        void notifyOrderParticipants({
+        await notifyOrderParticipants({
           order_id: orderId,
           type: "goods_ready",
           title: "Goods ready for pickup",
@@ -290,7 +291,7 @@ export async function updateOrderStatus(
     await addStatusHistory(orderId, "PICKUP_AVAILABLE", ctx.userId);
     await syncLegacyOrderStatus(orderId, "PICKUP_AVAILABLE");
 
-    void notifyOrderParticipants({
+    await notifyOrderParticipants({
       order_id: orderId,
       type: "pickup_ready",
       title: isPff ? "PFF payment pickup available" : "Pickup ready",
@@ -341,7 +342,7 @@ export async function updateOrderStatus(
   await syncLegacyOrderStatus(orderId, status);
 
   if (status === "DELIVERED") {
-    void notifyOrderParticipants({
+    await notifyOrderParticipants({
       order_id: orderId,
       type: "delivered",
       title: "Shipment delivered",

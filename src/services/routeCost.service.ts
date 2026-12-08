@@ -1,7 +1,9 @@
+import { packageRequirementsFromOrder } from "./zoneCapability.service";
 import { cellToLatLng } from "h3-js";
 import { pool } from "../database";
 import type { OrderResponse } from "../models/order.model";
 import type {
+  DeclinedDriverSummary,
   OrderRouteCostComparisonResponse,
   RouteCostStatus,
   RouteCostSummaryResponse,
@@ -30,6 +32,7 @@ import { totalPaymentPackageFactor } from "../models/paymentPackage.model";
 import { createUserNotification } from "./notification.service";
 import {
   DEFAULT_PREVIEW_MAX_DEPTH,
+  paymentRouteRequirements,
   previewOrderZoneConnectionsByCoordinates,
 } from "./orderZoneConnection.service";
 import {
@@ -45,6 +48,7 @@ import {
 } from "./costCalculation.service";
 import { resolveLandLegRoute } from "./roadRouting.service";
 import { computeSeaRouteDistanceKm } from "./seaRoute.service";
+import { sizeInches } from "../utils/format";
 import {
   ExternalQuoteError,
   fetchExternalQuote,
@@ -165,6 +169,8 @@ async function fetchPaymentRouteChains(order: OrderResponse): Promise<RouteChain
     destination_address: order.sender_address,
     max_depth: DEFAULT_PREVIEW_MAX_DEPTH,
     schedule_at: order.route_schedule_at ?? undefined,
+    requirements: paymentRouteRequirements(order),
+    order_id: order.id,
   });
 
   return preview.possible_connection_chains.map((chain) => ({
@@ -200,6 +206,8 @@ async function fetchLiveRouteChains(
     destination_address: order.destination_address,
     max_depth: DEFAULT_PREVIEW_MAX_DEPTH,
     schedule_at: order.route_schedule_at ?? undefined,
+    requirements: packageRequirementsFromOrder(order),
+    order_id: order.id,
   });
 
   return preview.possible_connection_chains.map((chain) => ({
@@ -447,6 +455,7 @@ interface ZonePricingEntry {
   effective_cost_per_km: number | null;
   effective_cost_per_hour: number | null;
   rate: SegmentRate | null;
+  minimum_fee: number | null;
 }
 
 function nodeIdToZoneId(nodeId: string): number | null {
@@ -462,7 +471,7 @@ function nodeIdToZoneId(nodeId: string): number | null {
  * Matches `deriveSegmentsFromRoute` — the priced zone is the leg's destination
  * zone when numeric, otherwise the zone at `segment_index` on the route chain.
  */
-function pricedZoneIdForSegment(row: {
+export function pricedZoneIdForSegment(row: {
   from_node_id: unknown;
   to_node_id: unknown;
   segment_index: unknown;
@@ -532,7 +541,14 @@ async function findSiblingSegmentRows(
   >;
 }
 
-async function recalculateRouteSummaries(
+/** The minimum fee a driver set on a zone, if any. */
+export async function zoneMinimumFee(zoneId: number): Promise<number | null> {
+  const result = await pool.query(`SELECT minimum_fee FROM driver_zones WHERE id = $1`, [zoneId]);
+  const raw = result.rows[0]?.minimum_fee;
+  return raw == null ? null : Number(raw);
+}
+
+export async function recalculateRouteSummaries(
   routeIds: Iterable<number>,
 ): Promise<void> {
   const seen = new Set<number>();
@@ -549,7 +565,7 @@ async function loadZonePricing(
   if (zoneIds.length === 0) return new Map();
   const result = await pool.query(
     `SELECT dz.id, dz.currency, dz.pricing_mode, dz.pricing_region_id,
-            dz.base_fee, dz.cost_per_km, dz.cost_per_hour,
+            dz.base_fee, dz.cost_per_km, dz.cost_per_hour, dz.minimum_fee,
             pr.name AS pricing_region_name
      FROM driver_zones dz
      LEFT JOIN pricing_regions pr ON pr.id = dz.pricing_region_id
@@ -602,6 +618,7 @@ async function loadZonePricing(
       effective_cost_per_km: merged.cost_per_km,
       effective_cost_per_hour: merged.cost_per_hour,
       rate: configured ? rate : null,
+      minimum_fee: num(row.minimum_fee),
     });
   }
   return map;
@@ -682,7 +699,10 @@ async function loadConnectionsByIds(
   >();
   if (ids.length === 0) return map;
   const result = await pool.query(
-    `SELECT id, zone_a_id, zone_b_id, transfer_cells FROM zone_connections WHERE id = ANY($1::int[])`,
+    `SELECT id, zone_a_id, zone_b_id, transfer_cells FROM zone_connections WHERE id = ANY($1::int[])
+     UNION ALL
+     -- Links an accepted extension request added for one order (stored with negative ids).
+     SELECT -id, zone_a_id, zone_b_id, transfer_cells FROM order_zone_links WHERE -id = ANY($1::int[])`,
     [ids],
   );
   for (const row of result.rows) {
@@ -1007,24 +1027,25 @@ function nodeLabel(
     senderName?: string;
   },
 ): string {
-  const receiver = options?.receiverName?.trim() || "Receiver";
-  const sender = options?.senderName?.trim() || "Sender";
+  const receiver = options?.receiverName?.trim() || "Buyer";
+  const sender = options?.senderName?.trim() || "Seller";
   const leg = options?.legPhase ?? null;
 
   if (nodeId === "sender") {
     if (leg === "payment") return `${sender} (receives payment)`;
     if (leg === "goods") return `${sender} (sends goods)`;
-    return "Sender";
+    return "Seller";
   }
   if (nodeId === "receiver") {
     if (leg === "payment") return `${receiver} (sends payment)`;
     if (leg === "goods") return `${receiver} (receives goods)`;
-    return "Receiver";
+    return "Buyer";
   }
   const zid = Number(nodeId);
   if (Number.isFinite(zid)) {
     const name = zoneNames.get(zid);
-    return name ? `Zone: ${name}` : `Zone #${zid}`;
+    // A zone node is the hand-over where the package leaves that zone.
+    return name ? `${name} hand-over` : `Zone #${zid} hand-over`;
   }
   return nodeId;
 }
@@ -1430,6 +1451,7 @@ export async function calculateRouteCost(
       landSpeedKmh,
       pricingMode: pricingEntry?.pricing_mode ?? "system",
       packageFactor: paymentPackageFactor,
+      minimumFee: pricingEntry?.minimum_fee ?? null,
     });
 
     const preserved = preservedManual.get(seg.segment_index);
@@ -2037,8 +2059,9 @@ export async function requestSegmentQuote(
     user_id: transporterId,
     order_id: orderId,
     type: "quote_request",
-    title: "Quote requested",
-    body: `A quote was requested for your segment on shipment #${orderId}. Open Quote Requests to respond.`,
+    title: "Price requested",
+    body: `A seller wants your price for a segment on shipment #${orderId}. Answer it in your Response inbox.`,
+    link: "/inbox",
   }).catch((err) =>
     console.error("[notifications] quote_request failed:", err),
   );
@@ -2091,6 +2114,13 @@ async function applyQuotedSegmentCost(
       "Cannot resolve priced zone for this segment",
       400,
     );
+  }
+  if (ctx.role === "driver") {
+    // Draft: a driver's price is never below the minimum fee set on their zone.
+    const minimum = await zoneMinimumFee(pricedZoneId);
+    if (minimum != null && quotedCost < minimum) {
+      throw new RouteCostError(`Your minimum fee for this zone is ${minimum.toFixed(2)}`, 422);
+    }
   }
 
   const siblings = await findSiblingSegmentRows(
@@ -2269,6 +2299,8 @@ async function loadOrderRouteConnectivity(orderRow: OrderResponse): Promise<{
       destination_address: orderRow.destination_address,
       max_depth: DEFAULT_PREVIEW_MAX_DEPTH,
       schedule_at: orderRow.route_schedule_at ?? undefined,
+      requirements: packageRequirementsFromOrder(orderRow),
+      order_id: orderRow.id,
     });
     const isGoodsRouteComplete = goodsPreview.is_connected_to_destination;
     const isPff = isPffPaymentMethod(orderRow.payment_method);
@@ -2285,6 +2317,8 @@ async function loadOrderRouteConnectivity(orderRow: OrderResponse): Promise<{
         destination_address: orderRow.sender_address,
         max_depth: DEFAULT_PREVIEW_MAX_DEPTH,
         schedule_at: orderRow.route_schedule_at ?? undefined,
+        requirements: paymentRouteRequirements(orderRow),
+        order_id: orderRow.id,
       });
       isPaymentRouteComplete = paymentPreview.is_connected_to_destination;
     }
@@ -2320,11 +2354,27 @@ function orderPackageFieldsForComparison(orderRow: OrderResponse) {
     orderRow.package_length != null &&
     orderRow.package_width != null &&
     orderRow.package_height != null
-      ? `${orderRow.package_length} × ${orderRow.package_width} × ${orderRow.package_height} in`
+      ? sizeInches(orderRow.package_length, orderRow.package_width, orderRow.package_height)
       : orderRow.dimensions || null;
   const weightLbs =
     orderRow.weight_lbs != null ? Number(orderRow.weight_lbs) : null;
   return { dims, weightLbs };
+}
+
+/** Drivers who said no to an order, oldest first. */
+export async function loadDeclinedDrivers(orderId: number): Promise<DeclinedDriverSummary[]> {
+  const result = await pool.query(
+    `SELECT d.driver_id, d.kind, d.reason, u.full_name
+     FROM order_driver_declines d JOIN users u ON u.id = d.driver_id
+     WHERE d.order_id = $1 ORDER BY d.created_at`,
+    [orderId],
+  );
+  return result.rows.map((r) => ({
+    driver_id: Number(r.driver_id),
+    driver_name: String(r.full_name ?? ""),
+    kind: String(r.kind) as DeclinedDriverSummary["kind"],
+    reason: r.reason == null ? null : String(r.reason),
+  }));
 }
 
 async function buildOrderRouteComparison(
@@ -2334,6 +2384,7 @@ async function buildOrderRouteComparison(
   order?: OrderResponse,
 ): Promise<OrderRouteCostComparisonResponse> {
   const orderRow = order ?? (await getOrderForCostAccess(orderId, ctx));
+  const declinedDrivers = await loadDeclinedDrivers(orderId);
   const lockInfo = await getOrderRouteLockInfo(orderId);
   const bookingFeeRate = await getBookingFeeRate();
   const pffFactor = await getPffFactor();
@@ -2378,6 +2429,7 @@ async function buildOrderRouteComparison(
       is_payment_route_complete: connectivity.isPaymentRouteComplete,
       is_goods_route_complete: connectivity.isGoodsRouteComplete,
       gap: connectivity.gapSummary,
+      declined_drivers: declinedDrivers,
     };
   }
 
@@ -2448,6 +2500,7 @@ async function buildOrderRouteComparison(
     is_payment_route_complete: connectivity.isPaymentRouteComplete,
     is_goods_route_complete: connectivity.isGoodsRouteComplete,
     gap: connectivity.gapSummary,
+    declined_drivers: declinedDrivers,
   };
 }
 
@@ -2459,7 +2512,7 @@ export async function recalculateRouteCostsForOrder(
   let order = await getOrderForCostAccess(orderId, ctx);
   if (order.tracking_status === "AWAITING_CONNECT") {
     throw new RouteCostError(
-      "Sender must connect this shipment request before routes can be calculated",
+      "The seller must accept this order before routes can be worked out",
       400,
     );
   }
@@ -2498,7 +2551,7 @@ export async function compareOrderRoutes(
   const order = await getOrderForCostAccess(orderId, ctx);
   if (order.tracking_status === "AWAITING_CONNECT") {
     throw new RouteCostError(
-      "Sender must connect this shipment request before routes can be calculated",
+      "The seller must accept this order before routes can be worked out",
       400,
     );
   }
@@ -2588,7 +2641,7 @@ export async function listTransporterQuoteRequests(
      FROM route_segment_costs sc
      JOIN order_routes r ON r.id = sc.route_id
      JOIN orders o ON o.id = r.order_id
-     WHERE sc.cost_status IN ('requested', 'missing')
+     WHERE sc.cost_status IN ('requested', 'missing') AND o.deleted_at IS NULL
      ${transporterFilter}
      ORDER BY
        CASE WHEN sc.cost_status = 'requested' THEN 0 ELSE 1 END,
@@ -2663,7 +2716,7 @@ export async function listTransporterQuoteRequests(
       primary.package_length != null &&
       primary.package_width != null &&
       primary.package_height != null
-        ? `${primary.package_length} × ${primary.package_width} × ${primary.package_height} in`
+        ? sizeInches(primary.package_length, primary.package_width, primary.package_height)
         : primary.dimensions != null
           ? String(primary.dimensions)
           : null;

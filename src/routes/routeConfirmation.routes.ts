@@ -14,6 +14,7 @@ import {
   SegmentTrackingError,
   updateSegmentLegStatus,
 } from "../services/segment_tracking.service";
+import { afterDriverRejected } from "../services/driverInbox.service";
 
 export const routeConfirmationRouter = Router();
 export const segmentsRouter = Router();
@@ -145,6 +146,12 @@ segmentsRouter.post("/:segmentId/reject", async (req: AuthenticatedRequest, res:
   }
   try {
     const status = await rejectSegment(segmentId, c.userId, parsed.data.reason, c);
+    if (c.role === "driver") {
+      // Draft: when a driver says no, the next route without them is offered.
+      await afterDriverRejected(status.order_id, c.userId, parsed.data.reason).catch((err) =>
+        console.error("[driver-inbox] next route after rejection failed:", err)
+      );
+    }
     res.json(status);
   } catch (err) {
     handle(res, err);

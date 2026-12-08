@@ -1,3 +1,4 @@
+import type { TimeSlot } from "./mdtms.model";
 import type { Currency } from "./currency.model";
 import type { TransportMode } from "./transportMode.model";
 import type { SchedulePattern } from "./zoneSchedule.model";
@@ -58,8 +59,30 @@ export interface DriverZoneRow {
   pricing_region_id: number | null;
   available: boolean;
   trust_payment_forwarder: boolean;
+  /** Draft zone settings. */
+  time_slots: TimeSlot[];
+  cooler_available: boolean;
+  max_length_in: number | null;
+  max_width_in: number | null;
+  max_depth_in: number | null;
+  max_weight_lbs: number | null;
+  pitstop_storage_id: number | null;
+  pitstop_auto: boolean;
+  pitstop: ZonePitStop | null;
   created_at: Date;
   updated_at: Date;
+}
+
+/** The Pit-Stop where this zone's driver hands packages over. */
+export interface ZonePitStop {
+  id: number;
+  name: string;
+  company_name: string;
+  address: string;
+  lat: number | null;
+  lng: number | null;
+  temperature: string;
+  status: string;
 }
 
 export interface ZoneRateFields {

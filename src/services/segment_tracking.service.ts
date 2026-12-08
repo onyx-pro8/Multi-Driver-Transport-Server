@@ -338,6 +338,7 @@ export async function syncOrderTrackingFromSegments(orderId: number): Promise<Tr
   const currentRaw = pickupResult.rows[0].tracking_status;
   const current: TrackingStatus = isTrackingStatus(currentRaw) ? currentRaw : "CONFIRMED";
   if (current === "DELIVERED") return "DELIVERED";
+  if (current === "CANCELLED") return "CANCELLED";
 
   const isPff = isPffPaymentMethod(String(pickupResult.rows[0].payment_method ?? ""));
   const goodsReady = Boolean(pickupResult.rows[0].goods_ready_at);
@@ -503,10 +504,32 @@ export async function updateSegmentLegStatus(
     }
   }
 
+  // A package left at a Pit-Stop is collected with the release code, not by marking the leg.
+  if (ctx.role === "driver" && legStatus === "in_transit" && seg.segment_index > 0) {
+    const { heldAtPitstop } = await import("./pitstopBooking.service");
+    const pitstop = await heldAtPitstop(seg.route_id, seg.segment_index - 1);
+    if (pitstop) {
+      throw new SegmentTrackingError(
+        `The package is at ${pitstop}. Give the provider your release code to collect it.`,
+        409
+      );
+    }
+  }
+
   await pool.query(
     `UPDATE segment_confirmations SET leg_status = $2 WHERE segment_id = $1`,
     [segmentId, legStatus]
   );
+
+  // Handed over directly: the Pit-Stop booked for this hand-over is not needed.
+  if (legStatus === "in_transit" && seg.segment_index > 0) {
+    try {
+      const { markBookingNotNeeded } = await import("./pitstopBooking.service");
+      await markBookingNotNeeded(seg.route_id, seg.segment_index - 1);
+    } catch (err) {
+      console.error("[pitstop] could not close the hand-over booking:", err);
+    }
+  }
 
   const historyLabel = `SEG${seg.segment_index + 1}:${legStatus}`;
   await addStatusHistory(seg.order_id, historyLabel, ctx.userId);

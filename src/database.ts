@@ -1,6 +1,7 @@
 import { Pool, PoolClient, PoolConfig } from "pg";
 import dotenv from "dotenv";
 import { CURRENCIES } from "./models/currency.model";
+import { ensureMdtmsSchema } from "./mdtmsSchema";
 
 dotenv.config();
 
@@ -154,7 +155,7 @@ export async function ensureSchema(): Promise<void> {
       client,
       "users",
       "users_role_check",
-      "role IN ('admin', 'driver', 'sender', 'receiver', 'user')",
+      "role IN ('admin', 'driver', 'sender', 'receiver', 'pitstop', 'user')",
     );
 
     await client.query(`
@@ -751,7 +752,8 @@ export async function ensureSchema(): Promise<void> {
       `ALTER TABLE orders ADD CONSTRAINT orders_tracking_status_check
          CHECK (tracking_status IN (
            'AWAITING_CONNECT', 'REJECTED', 'CONFIRMED', 'ROUTES_IN_PROGRESS', 'ROUTES_READY',
-           'PICKUP_AVAILABLE', 'PICKED_UP', 'IN_TRANSIT', 'PAYMENT_DELIVERED', 'DELIVERED'
+           'PICKUP_AVAILABLE', 'PICKED_UP', 'IN_TRANSIT', 'PAYMENT_DELIVERED', 'DELIVERED',
+           'CANCELLED'
          ));`
     );
     await client.query(
@@ -861,7 +863,8 @@ export async function ensureSchema(): Promise<void> {
       `ALTER TABLE orders ADD CONSTRAINT orders_tracking_status_check
          CHECK (tracking_status IN (
            'AWAITING_CONNECT', 'REJECTED', 'CONFIRMED', 'ROUTES_IN_PROGRESS', 'ROUTES_READY',
-           'PICKUP_AVAILABLE', 'PICKED_UP', 'IN_TRANSIT', 'PAYMENT_DELIVERED', 'DELIVERED'
+           'PICKUP_AVAILABLE', 'PICKED_UP', 'IN_TRANSIT', 'PAYMENT_DELIVERED', 'DELIVERED',
+           'CANCELLED'
          ));`
     );
 
@@ -885,6 +888,8 @@ export async function ensureSchema(): Promise<void> {
       `CREATE INDEX IF NOT EXISTS idx_user_notifications_unread
        ON user_notifications (user_id) WHERE read_at IS NULL;`
     );
+
+    await ensureMdtmsSchema(client);
 
     console.log("[db] schema ready");
   } finally {

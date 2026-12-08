@@ -37,16 +37,18 @@ export async function createUserNotification(input: {
   type: NotificationType;
   title: string;
   body: string;
+  link?: string | null;
 }): Promise<void> {
   await pool.query(
-    `INSERT INTO user_notifications (user_id, order_id, type, title, body)
-     VALUES ($1, $2, $3, $4, $5)`,
+    `INSERT INTO user_notifications (user_id, order_id, type, title, body, link)
+     VALUES ($1, $2, $3, $4, $5, $6)`,
     [
       input.user_id,
       input.order_id ?? null,
       input.type,
       input.title,
       input.body,
+      input.link ?? null,
     ]
   );
 }
@@ -57,6 +59,7 @@ export async function notifyUsers(input: {
   type: NotificationType;
   title: string;
   body: string;
+  link?: string | null;
   exclude_user_id?: number | null;
 }): Promise<void> {
   const targets = [
@@ -75,8 +78,62 @@ export async function notifyUsers(input: {
       type: input.type,
       title: input.title,
       body: input.body,
+      link: input.link ?? null,
     });
   }
+}
+
+/** The page each person opens for an order: sellers and admins, buyers, drivers. */
+export function orderLinkFor(audience: "seller" | "buyer" | "driver" | "admin", orderId: number): string {
+  if (audience === "buyer") return `/purchases/${orderId}`;
+  if (audience === "driver") return `/confirmations/order/${orderId}/tracking`;
+  return `/orders/${orderId}`;
+}
+
+/**
+ * Tell the people on an order, each with a link to their own view of it.
+ * Someone in two groups (a seller who is also an admin) is told once.
+ */
+export async function notifyOrderAudience(input: {
+  order_id: number;
+  type: NotificationType;
+  title: string;
+  body: string;
+  seller_id?: number | null;
+  buyer_id?: number | null;
+  driver_ids?: number[];
+  include_admins?: boolean;
+  exclude_user_id?: number | null;
+}): Promise<void> {
+  const told = new Set<number>(input.exclude_user_id ? [input.exclude_user_id] : []);
+  const groups: Array<{ ids: number[]; audience: "seller" | "buyer" | "driver" | "admin" }> = [
+    { ids: input.seller_id ? [input.seller_id] : [], audience: "seller" },
+    { ids: input.buyer_id ? [input.buyer_id] : [], audience: "buyer" },
+    { ids: input.driver_ids ?? [], audience: "driver" },
+    { ids: input.include_admins ? await listAdminUserIds() : [], audience: "admin" },
+  ];
+  for (const group of groups) {
+    const ids = group.ids.filter((id) => Number.isFinite(id) && id > 0 && !told.has(id));
+    ids.forEach((id) => told.add(id));
+    if (ids.length === 0) continue;
+    await notifyUsers({
+      user_ids: ids,
+      order_id: input.order_id,
+      type: input.type,
+      title: input.title,
+      body: input.body,
+      link: orderLinkFor(group.audience, input.order_id),
+    });
+  }
+}
+
+/** Every account that holds the admin role. */
+export async function listAdminUserIds(): Promise<number[]> {
+  const result = await pool.query(
+    `SELECT u.id FROM users u
+     WHERE u.is_active AND EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id AND ur.role = 'admin')`
+  );
+  return result.rows.map((row) => Number(row.id));
 }
 
 export async function notifyOrderParticipants(input: {
@@ -106,6 +163,7 @@ function rowToResponse(row: Record<string, unknown>): UserNotificationResponse {
     type: String(row.type) as NotificationType,
     title: String(row.title),
     body: String(row.body),
+    link: row.link ? String(row.link) : null,
     read_at: row.read_at ? new Date(String(row.read_at)).toISOString() : null,
     created_at: new Date(String(row.created_at)).toISOString(),
   };
