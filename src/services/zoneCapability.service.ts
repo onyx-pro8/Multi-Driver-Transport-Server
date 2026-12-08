@@ -346,6 +346,7 @@ export async function resolveHandoverPitstops(zoneIds: number[]): Promise<(PitSt
     `SELECT z.id AS zone_id, s.id, s.name, s.company_name, s.address, s.lat, s.lng, s.temperature, s.status
      FROM driver_zones z
      LEFT JOIN pitstop_storages s ON s.id = z.pitstop_storage_id AND s.status = 'approved'
+       AND EXISTS (SELECT 1 FROM users box_owner WHERE box_owner.id = s.owner_user_id AND box_owner.is_active)
      WHERE z.id = ANY($1::int[])`,
     [zoneIds]
   );

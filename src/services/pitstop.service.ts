@@ -433,6 +433,8 @@ export async function searchApprovedStorages(search: StorageSearch): Promise<Pit
   const values: unknown[] = [];
   const where = [`s.status = 'approved'`, `s.lat IS NOT NULL`, `s.lng IS NOT NULL`, `s.quantity > 0`];
   where.push(`(s.available_until IS NULL OR s.available_until >= CURRENT_DATE)`);
+  // A suspended Pit-Stop owner cannot sign in to check a package in or release it.
+  where.push(`u.is_active`);
   if (search.temperature) {
     values.push(search.temperature);
     where.push(`s.temperature = $${values.length}`);
