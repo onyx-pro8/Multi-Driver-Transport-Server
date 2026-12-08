@@ -5,7 +5,7 @@ import {
 import { segmentCrossesWater, type LatLng } from "./landMask.service";
 import { routeLandSegment, routeOnLandGrid } from "./landGridRouter.service";
 
-export type LandDistanceSource = "google" | "land_grid" | "h3";
+export type LandDistanceSource = "osrm" | "google" | "land_grid" | "h3";
 
 export interface LandLegRoute {
   distance_km: number | null;
@@ -16,6 +16,18 @@ export interface LandLegRoute {
 }
 
 const routeCache = new Map<string, LandLegRoute>();
+/** Requests for the same leg that are already on their way, so they are sent once. */
+const inFlight = new Map<string, Promise<LandLegRoute>>();
+/** Oldest entries are dropped past this size so a long-running server keeps a bounded cache. */
+const ROUTE_CACHE_LIMIT = 5000;
+
+function remember(key: string, route: LandLegRoute): void {
+  if (routeCache.size >= ROUTE_CACHE_LIMIT) {
+    const oldest = routeCache.keys().next().value;
+    if (oldest !== undefined) routeCache.delete(oldest);
+  }
+  routeCache.set(key, route);
+}
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
@@ -53,6 +65,112 @@ export function getLandDistanceProvider(): "google" | "h3" {
   if (raw === "h3") return "h3";
   if (process.env.GOOGLE_MAPS_API_KEY?.trim()) return "google";
   return "h3";
+}
+
+/**
+ * Street-following map lines from an OSRM server (open-source routing on
+ * OpenStreetMap roads). Set ROAD_ROUTING_URL to your own OSRM server; the
+ * public demo server (https://router.project-osrm.org) is for testing only
+ * and allows about one request a second.
+ */
+export function getRoadRoutingUrl(): string | null {
+  const raw = process.env.ROAD_ROUTING_URL?.trim();
+  return raw ? raw.replace(/\/+$/, "") : null;
+}
+
+const OSRM_PUBLIC_DEMO_HOST = "router.project-osrm.org";
+let osrmQueue: Promise<void> = Promise.resolve();
+let osrmLastCall = 0;
+
+/** Space requests out (about 1 a second on the public demo server, none on your own). */
+function osrmMinIntervalMs(base: string): number {
+  const configured = Number(process.env.ROAD_ROUTING_MIN_INTERVAL_MS);
+  if (Number.isFinite(configured) && configured >= 0) return configured;
+  try {
+    return new URL(base).host === OSRM_PUBLIC_DEMO_HOST ? 1100 : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function osrmSlot(base: string): Promise<void> {
+  const gap = osrmMinIntervalMs(base);
+  if (gap <= 0) return Promise.resolve();
+  const turn = osrmQueue.then(async () => {
+    const wait = osrmLastCall + gap - Date.now();
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    osrmLastCall = Date.now();
+  });
+  osrmQueue = turn.catch(() => undefined);
+  return turn;
+}
+
+interface OsrmRouteResponse {
+  code?: string;
+  routes?: Array<{
+    distance?: number;
+    duration?: number;
+    geometry?: { coordinates?: [number, number][] };
+  }>;
+  waypoints?: Array<{ distance?: number }>;
+}
+
+/** How far OSRM may move an endpoint to reach a road before the route is not trusted. */
+const OSRM_MAX_SNAP_METERS = 3000;
+
+/**
+ * A street route, `null` when OSRM has no road route (water, no roads), or
+ * "retry" when the server could not be reached, so the fallback is not cached.
+ */
+async function osrmLeg(
+  fromLat: number,
+  fromLng: number,
+  toLat: number,
+  toLng: number
+): Promise<LandLegRoute | "retry" | null> {
+  const base = getRoadRoutingUrl();
+  if (!base) return null;
+
+  // Long legs get a lighter line; city legs keep every bend of the street.
+  const straightKm = haversineKm(fromLat, fromLng, toLat, toLng) ?? 0;
+  const overview = straightKm > 300 ? "simplified" : "full";
+  const url =
+    `${base}/route/v1/driving/${fromLng},${fromLat};${toLng},${toLat}` +
+    `?overview=${overview}&geometries=geojson&alternatives=false&steps=false`;
+
+  try {
+    await osrmSlot(base);
+    const res = await fetch(url, {
+      headers: { "User-Agent": "MDTMS route map" },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) {
+      console.warn("[road-routing] OSRM HTTP", res.status);
+      // 400 means OSRM could not route these points; anything else is worth another try later.
+      return res.status === 400 ? null : "retry";
+    }
+    const data = (await res.json()) as OsrmRouteResponse;
+    const route = data.routes?.[0];
+    const line = route?.geometry?.coordinates;
+    if (data.code !== "Ok" || !route || !line || line.length < 2) return null;
+    if ((data.waypoints ?? []).some((w) => (w.distance ?? 0) > OSRM_MAX_SNAP_METERS)) return null;
+
+    // OSRM starts and ends on the nearest road; join the line to the exact points.
+    const coordinates: [number, number][] = [
+      [fromLat, fromLng],
+      ...line.map(([lng, lat]) => [lat, lng] as [number, number]),
+      [toLat, toLng],
+    ];
+    return {
+      distance_km: route.distance != null ? round2(route.distance / 1000) : polylineDistanceKm(coordinates.map(([lat, lng]) => ({ lat, lng }))),
+      duration_hours: route.duration != null ? round2(route.duration / 3600) : null,
+      source: "osrm",
+      coordinates,
+    };
+  } catch (err) {
+    console.warn("[road-routing] OSRM error:", err instanceof Error ? err.message : err);
+    return "retry";
+  }
 }
 
 function h3Leg(
@@ -315,15 +433,38 @@ export async function resolveLandLegRoute(
   const key = cacheKey(fromLat, fromLng, toLat, toLng, mode);
   const cached = routeCache.get(key);
   if (cached) return cached;
+  const pending = inFlight.get(key);
+  if (pending) return pending;
 
-  let result: LandLegRoute;
+  let cacheable = true;
+  const work = (async (): Promise<LandLegRoute> => {
+    // Map lines follow the streets when a road router is set (cost estimates are unchanged).
+    if (includeGeometry && getRoadRoutingUrl()) {
+      const osrm = await osrmLeg(fromLat, fromLng, toLat, toLng);
+      if (osrm === "retry") cacheable = false;
+      else if (osrm) return osrm;
+    }
 
-  if (crossesWater) {
-    // Only call Google for water-crossing legs (keeps multi-route cost compare fast).
-    if (getLandDistanceProvider() === "google") {
-      const google = await googleLeg(fromLat, fromLng, toLat, toLng);
-      if (google) {
-        result = google;
+    let result: LandLegRoute;
+
+    if (crossesWater) {
+      // Only call Google for water-crossing legs (keeps multi-route cost compare fast).
+      if (getLandDistanceProvider() === "google") {
+        const google = await googleLeg(fromLat, fromLng, toLat, toLng);
+        if (google) {
+          result = google;
+        } else {
+          const grid = landGridLeg(from, to);
+          if (grid) {
+            result = grid;
+          } else {
+            const inflated = inflateAcrossWater(from, to, resolution);
+            if (includeGeometry) {
+              inflated.coordinates = landGridGeometryOnly(from, to);
+            }
+            result = inflated;
+          }
+        }
       } else {
         const grid = landGridLeg(from, to);
         if (grid) {
@@ -336,43 +477,40 @@ export async function resolveLandLegRoute(
           result = inflated;
         }
       }
+    } else if (includeGeometry && getLandDistanceProvider() === "google") {
+      const google = await googleLeg(fromLat, fromLng, toLat, toLng);
+      result = google ?? {
+        ...h3Leg(fromLat, fromLng, toLat, toLng, resolution),
+        coordinates: [
+          [fromLat, fromLng],
+          [toLat, toLng],
+        ],
+      };
+    } else if (includeGeometry) {
+      result = {
+        ...h3Leg(fromLat, fromLng, toLat, toLng, resolution),
+        coordinates: [
+          [fromLat, fromLng],
+          [toLat, toLng],
+        ],
+      };
     } else {
-      const grid = landGridLeg(from, to);
-      if (grid) {
-        result = grid;
-      } else {
-        const inflated = inflateAcrossWater(from, to, resolution);
-        if (includeGeometry) {
-          inflated.coordinates = landGridGeometryOnly(from, to);
-        }
-        result = inflated;
-      }
+      result = h3Leg(fromLat, fromLng, toLat, toLng, resolution);
     }
-  } else if (includeGeometry && getLandDistanceProvider() === "google") {
-    const google = await googleLeg(fromLat, fromLng, toLat, toLng);
-    result = google ?? {
-      ...h3Leg(fromLat, fromLng, toLat, toLng, resolution),
-      coordinates: [
-        [fromLat, fromLng],
-        [toLat, toLng],
-      ],
-    };
-  } else if (includeGeometry) {
-    result = {
-      ...h3Leg(fromLat, fromLng, toLat, toLng, resolution),
-      coordinates: [
-        [fromLat, fromLng],
-        [toLat, toLng],
-      ],
-    };
-  } else {
-    result = h3Leg(fromLat, fromLng, toLat, toLng, resolution);
-  }
+    return result;
+  })();
 
-  routeCache.set(key, result);
-  return result;
+  inFlight.set(key, work);
+  try {
+    const result = await work;
+    if (cacheable) remember(key, result);
+    return result;
+  } finally {
+    inFlight.delete(key);
+  }
 }
 
 export function clearRoadRouteCache(): void {
   routeCache.clear();
+  inFlight.clear();
 }
