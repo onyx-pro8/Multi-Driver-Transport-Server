@@ -516,7 +516,7 @@ export async function declinePriceRequest(segmentId: number, driverId: number, r
     body: `${seg.driver_name} declined to price segment ${Number(seg.segment_index) + 1}${
       reason.trim() ? `: ${reason.trim()}` : "."
     } Choose a route without this driver.`,
-    link: `/orders/${seg.order_id}`,
+    link: `/routes?orderId=${seg.order_id}`,
   });
 }
 
@@ -782,7 +782,7 @@ export async function offerNextRoute(orderId: number, why: string): Promise<{ ro
       type: "segment_rejected",
       title: `Order #${orderId} needs a new route`,
       body: `${why} No other fully priced route avoids the drivers who said no. Search for routes again or cancel the order.`,
-      link: `/orders/${orderId}`,
+      link: `/routes?orderId=${orderId}`,
     });
     await notifyUsers({
       user_ids: [order.receiver_user_id],
@@ -806,7 +806,7 @@ export async function offerNextRoute(orderId: number, why: string): Promise<{ ro
     type: "confirmation_request",
     title: `Order #${orderId}: next route offered`,
     body: `${why} We asked the drivers on ${next.route_label} (${money(next.total_final_cost)}) instead.`,
-    link: `/orders/${orderId}`,
+    link: `/routes?orderId=${orderId}`,
   });
   return { route_id: next.route_id };
 }
@@ -965,7 +965,7 @@ async function afterExtensionDeclined(extensionId: number, why: string): Promise
     type: "segment_rejected",
     title: `No driver can cover the gap on order #${order.id}`,
     body: `${why} The drivers on both sides of the gap said no. Try again later or cancel the order.`,
-    link: `/orders/${order.id}`,
+    link: `/routes?orderId=${order.id}`,
   });
   await notifyUsers({
     user_ids: [order.receiver_user_id],
@@ -1040,8 +1040,8 @@ export async function respondToExtension(
       order_id: order.id,
       type: "confirmation_request",
       title: `A route now reaches the buyer on order #${order.id}`,
-      body: `${driver?.driver ?? "A driver"} will cover the gap for ${money(fee)} extra (+${minutes} min). Choose the new route on the order.`,
-      link: `/orders/${order.id}`,
+      body: `${driver?.driver ?? "A driver"} will cover the gap for ${money(fee)} extra (+${minutes} min). Choose it on the Routes page.`,
+      link: `/routes?orderId=${order.id}`,
     });
   }
   const inbox = await listDriverInbox(driverId);
