@@ -39,12 +39,16 @@ dotenv.config();
 const app = express();
 const PORT = Number(process.env.PORT) || 4000;
 
-// Comma-separated list of allowed origins. Supports a single value or many,
-// and tolerates a trailing slash. Use "*" to allow all (not recommended with credentials).
-const allowedOrigins = (process.env.CORS_ORIGIN || "http://localhost:3000")
+// Comma-separated list of allowed origins, from CORS_ORIGIN in .env (the site's
+// address changes with each deployment, so none is typed here). Tolerates a
+// trailing slash. Use "*" to allow all (not recommended with credentials).
+const allowedOrigins = (process.env.CORS_ORIGIN ?? "")
   .split(",")
   .map((o) => o.trim().replace(/\/$/, ""))
   .filter(Boolean);
+if (allowedOrigins.length === 0) {
+  console.warn("[cors] CORS_ORIGIN is not set in .env: browsers on the MDTMS website cannot call this API.");
+}
 
 const corsOptions: cors.CorsOptions = {
   origin(origin, callback) {
@@ -160,7 +164,7 @@ async function bootstrap() {
     console.error("[db] order pricing backfill failed:", err);
   }
   app.listen(PORT, () => {
-    console.log(`API ready on http://localhost:${PORT}`);
+    console.log(`API ready on port ${PORT}`);
   });
   // Expired driver requests, next-route offers and hand-off reminders.
   if (process.env.MDTMS_DISABLE_SWEEPER !== "1") startDriverRequestSweeper();
