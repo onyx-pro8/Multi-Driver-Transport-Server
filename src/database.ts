@@ -149,6 +149,8 @@ export async function ensureSchema(): Promise<void> {
     await client.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS lat DOUBLE PRECISION;`);
     await client.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS lng DOUBLE PRECISION;`);
     await client.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS trustworthiness INTEGER NOT NULL DEFAULT 0;`);
+    // Profile photo address on Cloudinary ('' when the account has none).
+    await client.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT NOT NULL DEFAULT '';`);
 
     // Refresh the role check constraint to cover the new roles.
     await refreshCheckConstraint(

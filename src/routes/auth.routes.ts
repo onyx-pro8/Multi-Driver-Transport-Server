@@ -16,6 +16,13 @@ import {
   switchActiveRole,
 } from "../services/participants.service";
 import { completeSzpLogin, getSzpConfig, startSzpLogin } from "../services/szpAuth.service";
+import { profileUpdateSchema } from "../schemas/profile.schema";
+import { updateProfile } from "../services/profile.service";
+import {
+  AVATAR_MAX_BYTES,
+  avatarUploadsEnabled,
+  createAvatarUploadTicket,
+} from "../services/avatarUpload.service";
 import {
   AuthError,
   forgotPassword,
@@ -131,6 +138,33 @@ authRouter.post("/reset-password", async (req: Request, res: Response) => {
 
 authRouter.get("/me", requireAuth, (req: AuthenticatedRequest, res: Response) => {
   res.json({ user: req.user });
+});
+
+/** Change your own name, company, phone, location or photo. Email and the join date stay as they are. */
+authRouter.patch("/me", requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  const parsed = profileUpdateSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    const { formErrors, fieldErrors } = parsed.error.flatten();
+    return res.status(400).json({ error: formErrors[0] ?? "Validation failed", details: fieldErrors });
+  }
+  try {
+    const user = await updateProfile(req.userId!, parsed.data);
+    res.json({ user: toPublicUser(user) });
+  } catch (err) {
+    handleAuthError(res, err);
+  }
+});
+
+/** Whether profile photos can be uploaded on this server. */
+authRouter.get("/avatar/config", requireAuth, (_req: AuthenticatedRequest, res: Response) => {
+  res.json({ enabled: avatarUploadsEnabled(), max_bytes: AVATAR_MAX_BYTES });
+});
+
+/** A signed ticket to upload your profile photo straight to Cloudinary. */
+authRouter.post("/me/avatar/upload", requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  const ticket = createAvatarUploadTicket(req.userId!);
+  if (!ticket) return res.status(503).json({ error: "Photo uploads are not set up on this server" });
+  res.json(ticket);
 });
 
 // ---------------------------------------------------------------------------

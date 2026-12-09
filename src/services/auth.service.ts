@@ -28,7 +28,7 @@ export class AuthError extends Error {
 
 const USER_COLUMNS = `
   id, full_name, company_name, email, hashed_password, role, phone, address,
-  lat, lng, trustworthiness, is_active, szp_subject_id, roles_chosen, created_at, updated_at,
+  lat, lng, avatar_url, trustworthiness, is_active, szp_subject_id, roles_chosen, created_at, updated_at,
   ARRAY(SELECT ur.role FROM user_roles ur WHERE ur.user_id = users.id ORDER BY ur.role) AS roles
 `;
 
@@ -57,6 +57,7 @@ export function rowToUser(row: Record<string, unknown>): UserRow {
     address: String(row.address ?? ""),
     lat: toNullableNumber(row.lat),
     lng: toNullableNumber(row.lng),
+    avatar_url: String(row.avatar_url ?? ""),
     trustworthiness: Number(row.trustworthiness ?? 0),
     is_active: Boolean(row.is_active),
     roles: heldRoles,

@@ -267,6 +267,8 @@ export interface AdminUserSummary {
   company_name: string;
   email: string;
   phone: string;
+  /** Profile photo address, '' when there is none. */
+  avatar_url: string;
   roles: UserRole[];
   active_role: UserRole;
   is_active: boolean;
@@ -286,7 +288,7 @@ export interface AdminUserList {
 }
 
 const USER_SELECT = `
-  SELECT u.id, u.full_name, u.company_name, u.email, u.phone, u.address, u.role, u.is_active, u.suspended_at,
+  SELECT u.id, u.full_name, u.company_name, u.email, u.phone, u.address, u.avatar_url, u.role, u.is_active, u.suspended_at,
          u.suspend_reason, u.szp_subject_id, u.trustworthiness, u.roles_chosen, u.created_at, u.updated_at,
          ARRAY(SELECT ur.role FROM user_roles ur WHERE ur.user_id = u.id ORDER BY ur.role) AS roles,
          (SELECT COUNT(*)::int FROM orders o WHERE o.sender_user_id = u.id AND o.deleted_at IS NULL) AS sales,
@@ -314,6 +316,7 @@ function toUserSummary(r: Record<string, unknown>): AdminUserSummary {
     company_name: String(r.company_name ?? ""),
     email: String(r.email ?? ""),
     phone: String(r.phone ?? ""),
+    avatar_url: String(r.avatar_url ?? ""),
     roles,
     active_role: String(r.role) as UserRole,
     is_active: Boolean(r.is_active),

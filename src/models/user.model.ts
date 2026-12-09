@@ -15,6 +15,8 @@ export interface UserRow {
   address: string;
   lat: number | null;
   lng: number | null;
+  /** Profile photo on Cloudinary, '' when there is none. */
+  avatar_url: string;
   trustworthiness: number;
   is_active: boolean;
   /** Every participant role this account holds (includes the active `role`). */
@@ -35,6 +37,8 @@ export interface PublicUser {
   address: string;
   lat: number | null;
   lng: number | null;
+  /** Profile photo address, '' when there is none. */
+  avatar_url: string;
   trustworthiness: number;
   is_active: boolean;
   roles: UserRole[];
@@ -69,6 +73,7 @@ export function toPublicUser(row: UserRow): PublicUser {
     address: row.address,
     lat: row.lat,
     lng: row.lng,
+    avatar_url: row.avatar_url,
     trustworthiness: row.trustworthiness,
     is_active: row.is_active,
     roles: row.roles,
