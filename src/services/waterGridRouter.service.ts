@@ -11,6 +11,19 @@ const finder = new AStarFinder({
   dontCrossCorners: true,
 });
 
+/** Thrown when a water route runs past the time it was given. */
+export class WaterRouteTimeout extends Error {
+  constructor() {
+    super("Water route took too long");
+    this.name = "WaterRouteTimeout";
+  }
+}
+
+/** Stops a search that has run past `deadline` (a Date.now() time). */
+function checkDeadline(deadline: number | undefined): void {
+  if (deadline !== undefined && Date.now() > deadline) throw new WaterRouteTimeout();
+}
+
 function bboxAround(a: LatLng, b: LatLng, padDeg: number) {
   return {
     minLat: Math.min(a.lat, b.lat) - padDeg,
@@ -56,7 +69,8 @@ function gridToLatLng(
  * A* over a local water-only grid. Land cells are blocked; open sea and
  * coarse estuaries (wider than ~110m land resolution) remain walkable.
  */
-export function routeOnWaterGrid(start: LatLng, end: LatLng): LatLng[] | null {
+export function routeOnWaterGrid(start: LatLng, end: LatLng, deadline?: number): LatLng[] | null {
+  checkDeadline(deadline);
   const pad = 0.35;
   const bbox = bboxAround(start, end, pad);
   const step = chooseStepDeg(start, end);
@@ -74,6 +88,7 @@ export function routeOnWaterGrid(start: LatLng, end: LatLng): LatLng[] | null {
 
   const grid = new Grid(cols, rows);
   for (let y = 0; y < rows; y++) {
+    checkDeadline(deadline);
     for (let x = 0; x < cols; x++) {
       const cell = gridToLatLng(x, y, bbox, step);
       const walkable = !isOnLandAmong(cell, candidates);
@@ -92,6 +107,7 @@ export function routeOnWaterGrid(start: LatLng, end: LatLng): LatLng[] | null {
   }
   if (!startCell || !endCell) return null;
 
+  checkDeadline(deadline);
   const path = finder.findPath(startCell.x, startCell.y, endCell.x, endCell.y, grid.clone());
   if (!path.length) return null;
 
@@ -132,11 +148,11 @@ function findNearestWalkable(
  * Connect two points without crossing land. Uses a direct segment when safe,
  * otherwise A* on a local water grid.
  */
-export function routeWaterSegment(from: LatLng, to: LatLng): LatLng[] | null {
+export function routeWaterSegment(from: LatLng, to: LatLng, deadline?: number): LatLng[] | null {
   if (!segmentCrossesLand(from, to)) {
     return dedupeLatLngs([from, to]);
   }
-  return routeOnWaterGrid(from, to);
+  return routeOnWaterGrid(from, to, deadline);
 }
 
 function dedupeLatLngs(points: LatLng[]): LatLng[] {
@@ -167,7 +183,7 @@ export function mergePaths(segments: LatLng[][]): LatLng[] {
 }
 
 /** Ensure every consecutive pair in the path does not cross land. */
-export function repairLandCrossings(path: LatLng[]): LatLng[] {
+export function repairLandCrossings(path: LatLng[], deadline?: number): LatLng[] {
   if (path.length < 2) return path;
   const out: LatLng[] = [path[0]];
   for (let i = 1; i < path.length; i++) {
@@ -177,7 +193,7 @@ export function repairLandCrossings(path: LatLng[]): LatLng[] {
       out.push(to);
       continue;
     }
-    const detour = routeOnWaterGrid(from, to);
+    const detour = routeOnWaterGrid(from, to, deadline);
     if (!detour || detour.length < 2) {
       out.push(to);
       continue;

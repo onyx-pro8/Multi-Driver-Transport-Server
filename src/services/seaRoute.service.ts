@@ -10,6 +10,7 @@ import {
   repairLandCrossings,
   routeOnWaterGrid,
   routeWaterSegment,
+  WaterRouteTimeout,
 } from "./waterGridRouter.service";
 
 export type { LatLng };
@@ -64,7 +65,7 @@ function offshoreWaypoints(points: LatLng[]): LatLng[] {
 }
 
 /** Rebuild a polyline so every segment is water-safe (A* detour when needed). */
-function rebuildWaterPath(points: LatLng[]): LatLng[] {
+function rebuildWaterPath(points: LatLng[], deadline: number): LatLng[] {
   if (points.length < 2) return points;
   const out: LatLng[] = [points[0]];
   for (let i = 1; i < points.length; i++) {
@@ -74,7 +75,7 @@ function rebuildWaterPath(points: LatLng[]): LatLng[] {
       out.push(to);
       continue;
     }
-    const detour = routeOnWaterGrid(from, to);
+    const detour = routeOnWaterGrid(from, to, deadline);
     if (detour && detour.length >= 2) {
       for (let j = 1; j < detour.length; j++) out.push(detour[j]);
     } else {
@@ -85,17 +86,55 @@ function rebuildWaterPath(points: LatLng[]): LatLng[] {
 }
 
 /**
- * Maritime path as Leaflet `[lat, lng]` tuples.
+ * How long one sea route may search before its callers fall back to a straight
+ * line. Most port pairs take well under a second and a crossing as long as
+ * Shanghai to Los Angeles about five, so this only stops runaway searches.
+ */
+const SEA_ROUTE_BUDGET_MS = 10_000;
+const SEA_ROUTE_CACHE_SIZE = 300;
+/** Recent routes, null ones included, so each pair of terminals is searched once. */
+const seaRouteCache = new Map<string, [number, number][] | null>();
+
+/**
+ * Maritime path as Leaflet `[lat, lng]` tuples, or null when there is none.
  *
+ * The search is synchronous and runs on the API's only thread. Terminals far
+ * inland, such as two airports left on a zone switched to sea, can keep it
+ * detouring for hours until the process runs out of memory, so it stops after
+ * `budgetMs` and returns null; the map then draws a straight line and pricing
+ * uses the great-circle distance.
+ */
+export function computeSeaRoute(
+  departure: LatLng,
+  arrival: LatLng,
+  budgetMs = SEA_ROUTE_BUDGET_MS
+): [number, number][] | null {
+  const key = [departure.lat, departure.lng, arrival.lat, arrival.lng].map((n) => n.toFixed(4)).join(",");
+  const cached = seaRouteCache.get(key);
+  if (cached !== undefined) return cached;
+  let path: [number, number][] | null;
+  try {
+    path = searchSeaRoute(departure, arrival, Date.now() + budgetMs);
+  } catch (err) {
+    if (!(err instanceof WaterRouteTimeout)) throw err;
+    path = null;
+  }
+  if (seaRouteCache.size >= SEA_ROUTE_CACHE_SIZE) {
+    const oldest = seaRouteCache.keys().next();
+    if (!oldest.done) seaRouteCache.delete(oldest.value);
+  }
+  seaRouteCache.set(key, path);
+  return path;
+}
+
+/**
  * 1. Open-sea backbone from searoute-js (offshore nodes only).
  * 2. Each backbone segment validated / detoured with water-grid A*.
  * 3. Port anchors snapped to nearest open water (never stitch inland coords).
  * 4. Final land-crossing repair pass.
+ * Throws WaterRouteTimeout once `deadline` has passed.
  */
-export function computeSeaRoute(
-  departure: LatLng,
-  arrival: LatLng
-): [number, number][] | null {
+function searchSeaRoute(departure: LatLng, arrival: LatLng, deadline: number): [number, number][] | null {
   const middle = searouteMiddle(departure, arrival);
   if (!middle || middle.length < 2) return null;
 
@@ -105,10 +144,10 @@ export function computeSeaRoute(
   const offshore = offshoreWaypoints(middle);
   let core =
     offshore.length >= 2
-      ? rebuildWaterPath(offshore)
-      : rebuildWaterPath(middle);
+      ? rebuildWaterPath(offshore, deadline)
+      : rebuildWaterPath(middle, deadline);
 
-  core = repairLandCrossings(core);
+  core = repairLandCrossings(core, deadline);
   if (core.length < 2) return null;
 
   const depAnchor = isOnLandCoarse(departure)
@@ -121,18 +160,18 @@ export function computeSeaRoute(
   const segments: LatLng[][] = [core];
 
   if (depAnchor) {
-    const head = routeWaterSegment(depAnchor, core[0]);
+    const head = routeWaterSegment(depAnchor, core[0], deadline);
     if (head && head.length >= 2) segments.unshift(head);
   }
 
   if (arrAnchor) {
-    const tail = routeWaterSegment(core[core.length - 1], arrAnchor);
+    const tail = routeWaterSegment(core[core.length - 1], arrAnchor, deadline);
     if (tail && tail.length >= 2) segments.push(tail);
   }
 
   let path = mergePaths(segments);
   for (let pass = 0; pass < 4; pass++) {
-    path = repairLandCrossings(path);
+    path = repairLandCrossings(path, deadline);
     if (!pathHasLandCrossings(path)) break;
   }
 
