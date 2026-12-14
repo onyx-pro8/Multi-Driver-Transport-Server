@@ -332,10 +332,11 @@ export class StripeStandIn {
     });
 
     let answer: Answer;
+    let done: Answer | null = null;
     if (failure && !failure.after) answer = failed();
     else {
       try {
-        answer = { status: 200, body: this.route(method, url.pathname, body, account) };
+        answer = done = { status: 200, body: this.route(method, url.pathname, body, account) };
       } catch (err) {
         if (!(err instanceof Refuse)) {
           console.error("[stand-in]", err);
@@ -344,8 +345,9 @@ export class StripeStandIn {
       }
       if (failure) answer = failed();
     }
-    // Like Stripe: the first answer is kept for the key, a server error included.
-    if (keyed && (answer.status < 400 || answer.status >= 500)) this.keys.set(keyed, { body: text, answer });
+    // Like Stripe: /v1 keeps the first answer for the key, refusals and server errors included. /v2 keeps only what was done.
+    const kept = url.pathname.startsWith("/v2/") ? done : answer;
+    if (keyed && kept) this.keys.set(keyed, { body: text, answer: kept });
     send(answer);
   }
 
