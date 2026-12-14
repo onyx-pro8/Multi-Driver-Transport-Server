@@ -14,7 +14,9 @@ import {
   type TimeSlot,
 } from "../models/mdtms.model";
 import { userHasRole } from "./participants.service";
-import { payoutBlockedSql } from "./payoutAccount.service";
+import { PAYMENT_CURRENCY } from "../models/payments.model";
+import { cardPaymentsOn } from "./paymentSettings.service";
+import { payoutActiveSql, payoutBlockedSql } from "./payoutAccount.service";
 import { getSzpConfig } from "./szpAuth.service";
 
 /**
@@ -75,6 +77,8 @@ export interface ProductOffer {
   payment_methods: PaymentType[];
   /** The seller still has to register for payouts, so this is less than the listing says. */
   limited: boolean;
+  /** "Online" means paying by card inside MDTMS. Otherwise seller and buyer arrange it themselves. */
+  card: boolean;
 }
 
 /**
@@ -82,13 +86,21 @@ export interface ProductOffer {
  * only. The listing keeps its own choices; they come back by themselves once
  * the seller is registered. Both lists are empty when nothing is left to choose.
  */
-export function productOffer(delivery: DeliveryOption[], payments: PaymentType[], sellerBlocked: boolean): ProductOffer {
-  if (!sellerBlocked) return { delivery_options: delivery, payment_methods: payments, limited: false };
+export function productOffer(
+  delivery: DeliveryOption[],
+  payments: PaymentType[],
+  sellerBlocked: boolean,
+  sellerTakesCards = false
+): ProductOffer {
+  if (!sellerBlocked) {
+    return { delivery_options: delivery, payment_methods: payments, limited: false, card: sellerTakesCards && payments.includes("online") };
+  }
   const possible = delivery.includes("pickup") && payments.includes("cash");
   return {
     delivery_options: possible ? ["pickup"] : [],
     payment_methods: possible ? ["cash"] : [],
     limited: true,
+    card: false,
   };
 }
 
@@ -166,7 +178,8 @@ const selectProducts = async () => `
   SELECT p.*, u.full_name AS seller_name, u.company_name AS seller_company,
          (u.szp_subject_id IS NOT NULL) AS seller_on_szp,
          (SELECT COUNT(*)::int FROM orders o WHERE o.product_id = p.id) AS order_count,
-         ${await payoutBlockedSql("p.seller_user_id")} AS seller_blocked
+         ${await payoutBlockedSql("p.seller_user_id")} AS seller_blocked,
+         ${(await cardPaymentsOn()) ? `(p.currency = '${PAYMENT_CURRENCY}' AND ${payoutActiveSql("p.seller_user_id")})` : "FALSE"} AS seller_takes_cards
   FROM products p
   JOIN users u ON u.id = p.seller_user_id`;
 
@@ -289,7 +302,7 @@ function rowToProduct(row: Record<string, unknown>, images: ProductImage[]): Pro
   };
   return {
     ...base,
-    offer: productOffer(base.delivery_options, base.payment_methods, Boolean(row.seller_blocked)),
+    offer: productOffer(base.delivery_options, base.payment_methods, Boolean(row.seller_blocked), Boolean(row.seller_takes_cards)),
     status: String(row.status) as ProductStatus,
     published_at: iso(row.published_at),
     last_broadcast_at: iso(row.last_broadcast_at),

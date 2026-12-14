@@ -72,6 +72,10 @@ export interface ProductOrderFields {
   delivery_slot: string | null;
   temperature: string | null;
   payment_status: "unpaid" | "paid" | "refunded";
+  /** The buyer pays this order by card inside MDTMS. With "online" but not this, they arrange it themselves. */
+  card_payment: boolean;
+  /** The buyer can pay by card now. */
+  card_due: boolean;
   stock_held: boolean;
   cancelled_at: string | null;
   cancel_reason: string | null;

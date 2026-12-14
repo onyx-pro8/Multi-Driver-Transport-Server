@@ -52,11 +52,13 @@ async function register(userId: number): Promise<void> {
 
 test("an unregistered seller offers pick-up with cash, or nothing", () => {
   assert.deepEqual(productOffer(["mdtms", "pickup"], ["cash", "cod", "online"], false), {
-    delivery_options: ["mdtms", "pickup"], payment_methods: ["cash", "cod", "online"], limited: false,
+    delivery_options: ["mdtms", "pickup"], payment_methods: ["cash", "cod", "online"], limited: false, card: false,
   });
-  assert.deepEqual(productOffer(["mdtms", "pickup"], ["cash", "cod"], true), { delivery_options: ["pickup"], payment_methods: ["cash"], limited: true });
-  assert.deepEqual(productOffer(["mdtms"], ["cash"], true), { delivery_options: [], payment_methods: [], limited: true });
-  assert.deepEqual(productOffer(["pickup"], ["online"], true), { delivery_options: [], payment_methods: [], limited: true });
+  assert.equal(productOffer(["mdtms"], ["online"], false, true).card, true);
+  const nothing = { delivery_options: [], payment_methods: [], limited: true, card: false };
+  assert.deepEqual(productOffer(["mdtms", "pickup"], ["cash", "online"], true, true), { ...nothing, delivery_options: ["pickup"], payment_methods: ["cash"] });
+  assert.deepEqual(productOffer(["mdtms"], ["cash"], true), nothing);
+  assert.deepEqual(productOffer(["pickup"], ["online"], true), nothing);
 });
 
 test("with the rule off an order runs exactly as before", { skip: needsDatabase }, async () => {
@@ -74,7 +76,7 @@ test("sellers: limited offer, no delivery orders, and back to normal once regist
 
   const listing = (await getProductById(both))!;
   assert.deepEqual(listing.delivery_options, ["mdtms", "pickup"]);
-  assert.deepEqual(listing.offer, { delivery_options: ["pickup"], payment_methods: ["cash"], limited: true });
+  assert.deepEqual(listing.offer, { delivery_options: ["pickup"], payment_methods: ["cash"], limited: true, card: false });
   assert.match(broadcastText(listing), /Pick up from the seller/);
   assert.equal((await getProductPreview(both)).available, true);
   await assert.rejects(setProductStatus(deliveryOnly, { userId: m.seller, isAdmin: false }, "publish"), /cannot order this item yet/);

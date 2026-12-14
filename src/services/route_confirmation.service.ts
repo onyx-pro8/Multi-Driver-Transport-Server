@@ -1,3 +1,4 @@
+import type { PoolClient } from "pg";
 import { packageRequirementsFromOrder } from "./zoneCapability.service";
 import { pool } from "../database";
 import { isTrackingStatus } from "../models/orderTracking.model";
@@ -12,6 +13,9 @@ import type {
   TransporterConfirmationItem,
 } from "../models/routeConfirmation.model";
 import { isSegmentLegStatus } from "../models/routeConfirmation.model";
+import { PAYMENT_CURRENCY } from "../models/payments.model";
+import { askBuyerToPay, closePaymentPage, isPaidByCard } from "./cardPayment.service";
+import { inTransaction } from "./ledger.service";
 import { addStatusHistory } from "./order_status.service";
 import { createUserNotification, notifyOrderParticipants } from "./notification.service";
 import { getOrderById, type OrderContext } from "./order.service";
@@ -274,6 +278,13 @@ export async function selectRoute(
       409,
     );
   }
+  const foreign = order.card_payment && costed.segments.find((s) => s.currency !== PAYMENT_CURRENCY);
+  if (foreign) {
+    throw new RouteConfirmationError(
+      `The buyer pays by card, in ${PAYMENT_CURRENCY} only, and ${foreign.transporter_name}'s price is in ${foreign.currency}. Choose another route, or ask them to change the currency of their zone.`,
+      409,
+    );
+  }
   // Draft: the seller picks a route once every driver on it has a price, so
   // the buyer's delivery fee is known before the drivers commit.
   if (order.product) {
@@ -427,9 +438,8 @@ export async function sendConfirmationToTransporters(
     )
   ).rows;
 
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN");
+  await inTransaction(async (client) => {
+    await refuseWhenPaidByCard(client, orderId);
 
     for (const seg of segments) {
       const segmentId = Number(seg.id);
@@ -459,14 +469,8 @@ export async function sendConfirmationToTransporters(
        WHERE r.id = $1 AND rs.selected_route_id = r.id AND rs.order_id = r.order_id`,
       [routeId],
     );
-
-    await client.query("COMMIT");
-  } catch (err) {
-    await client.query("ROLLBACK");
-    throw err;
-  } finally {
-    client.release();
-  }
+  });
+  await closePageAfterRouteChange(orderId);
 
   for (const seg of segments) {
     const transporterId = Number(seg.transporter_id);
@@ -479,6 +483,18 @@ export async function sendConfirmationToTransporters(
       link: "/inbox",
     }).catch((err) => console.error("[notifications] confirmation_request failed:", err));
   }
+}
+
+/** The buyer paid by card for these drivers at these prices, so only the System Admin can undo it, by cancelling. */
+async function refuseWhenPaidByCard(client: PoolClient, orderId: number): Promise<void> {
+  if (await isPaidByCard(orderId, client)) {
+    throw new RouteConfirmationError("The buyer has already paid for this delivery. Ask the System Admin for help.", 409);
+  }
+}
+
+/** The price may change, so nobody can pay the old one. If Stripe is out of reach, a late payment goes straight back. */
+async function closePageAfterRouteChange(orderId: number): Promise<void> {
+  await closePaymentPage(orderId).catch((err) => console.error("[payments] payment page not closed:", err));
 }
 
 async function assertSegmentTransporter(segmentId: number, transporterId: number) {
@@ -574,48 +590,52 @@ export async function rejectSegment(
   const effectiveTransporterId = ctx.role === "admin" ? transporterId : ctx.userId;
   const seg = await assertSegmentTransporter(segmentId, effectiveTransporterId);
   const routeId = Number(seg.route_id);
-
-  await pool.query(
-    `UPDATE segment_confirmations
-     SET status = 'rejected', rejection_reason = $2, confirmed_at = NOW()
-     WHERE segment_id = $1`,
-    [segmentId, reason || null]
-  );
-  await pool.query(
-    `UPDATE route_confirmation_requests
-     SET status = 'rejected', responded_at = NOW()
-     WHERE segment_id = $1`,
-    [segmentId]
-  );
-
-  // Close out sibling pending confirmations so the order can pick another route.
-  await pool.query(
-    `UPDATE segment_confirmations
-     SET status = 'rejected', rejection_reason = 'Route rejected by another transporter', confirmed_at = NOW()
-     WHERE route_id = $1 AND segment_id <> $2 AND status = 'pending'`,
-    [routeId, segmentId],
-  );
-  await pool.query(
-    `UPDATE route_confirmation_requests
-     SET status = 'rejected', responded_at = NOW()
-     WHERE route_id = $1 AND segment_id <> $2 AND status = 'sent'`,
-    [routeId, segmentId],
-  );
-
-  await pool.query(
-    `UPDATE route_selections rs
-     SET status = 'rejected', payment_status = 'not_required', updated_at = NOW()
-     FROM order_routes r
-     WHERE r.id = $1 AND rs.selected_route_id = r.id AND rs.order_id = r.order_id`,
-    [routeId],
-  );
-  await pool.query(
-    `UPDATE segment_change_requests SET status = 'withdrawn', responded_at = NOW()
-     WHERE route_id = $1 AND status = 'pending'`,
-    [routeId],
-  );
-
   const orderId = Number(seg.order_id);
+
+  await inTransaction(async (client) => {
+    await refuseWhenPaidByCard(client, orderId);
+    await client.query(
+      `UPDATE segment_confirmations
+       SET status = 'rejected', rejection_reason = $2, confirmed_at = NOW()
+       WHERE segment_id = $1`,
+      [segmentId, reason || null]
+    );
+    await client.query(
+      `UPDATE route_confirmation_requests
+       SET status = 'rejected', responded_at = NOW()
+       WHERE segment_id = $1`,
+      [segmentId]
+    );
+
+    // Close out sibling pending confirmations so the order can pick another route.
+    await client.query(
+      `UPDATE segment_confirmations
+       SET status = 'rejected', rejection_reason = 'Route rejected by another transporter', confirmed_at = NOW()
+       WHERE route_id = $1 AND segment_id <> $2 AND status = 'pending'`,
+      [routeId, segmentId],
+    );
+    await client.query(
+      `UPDATE route_confirmation_requests
+       SET status = 'rejected', responded_at = NOW()
+       WHERE route_id = $1 AND segment_id <> $2 AND status = 'sent'`,
+      [routeId, segmentId],
+    );
+
+    await client.query(
+      `UPDATE route_selections rs
+       SET status = 'rejected', payment_status = 'not_required', updated_at = NOW()
+       FROM order_routes r
+       WHERE r.id = $1 AND rs.selected_route_id = r.id AND rs.order_id = r.order_id`,
+      [routeId],
+    );
+    await client.query(
+      `UPDATE segment_change_requests SET status = 'withdrawn', responded_at = NOW()
+       WHERE route_id = $1 AND status = 'pending'`,
+      [routeId],
+    );
+  });
+  await closePageAfterRouteChange(orderId);
+
   const reasonText = reason?.trim() ? ` Reason: ${reason.trim()}` : "";
   void notifyOrderParticipants({
     order_id: orderId,
@@ -791,6 +811,8 @@ export async function finalizeRouteIfAllConfirmed(routeId: number): Promise<void
       title: "Route fully confirmed",
       body: `All transporters confirmed their segments for shipment #${orderId}. Pickup can be scheduled when ready.`,
     }).catch((err) => console.error("[notifications] route_confirmed failed:", err));
+    // The price is known now, so a buyer who pays by card can pay.
+    await askBuyerToPay(orderId).catch((err) => console.error("[payments] buyer not asked to pay:", err));
   }
 }
 

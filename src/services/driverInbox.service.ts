@@ -1,5 +1,7 @@
 import { cellToLatLng } from "h3-js";
 import { pool } from "../database";
+import { PAYMENT_CURRENCY } from "../models/payments.model";
+import { unpaidCardReason } from "./cardPayment.service";
 import { getMdtmsSettings } from "./mdtmsSettings.service";
 import { createUserNotification, notifyUsers } from "./notification.service";
 import { OrderError, getOrderById, type OrderContext } from "./order.service";
@@ -775,6 +777,7 @@ export async function offerNextRoute(orderId: number, why: string): Promise<{ ro
     .filter((r) => !triedIds.has(r.route_id))
     .filter((r) => r.segments.length > 0 && r.segments.every((s) => s.final_cost != null))
     .filter((r) => r.segments.every((s) => !excluded.has(s.transporter_id)))
+    .filter((r) => !order.card_payment || r.segments.every((s) => s.currency === PAYMENT_CURRENCY))
     .sort((a, b) => (a.total_final_cost ?? Infinity) - (b.total_final_cost ?? Infinity) || a.segment_count - b.segment_count);
   const next = candidates[0];
   if (!next) {
@@ -1156,6 +1159,8 @@ export interface DriverSegmentView {
   pitstop_options: PitstopOption[];
   /** not_started, picked_up or in_transit once the route is confirmed. */
   leg_status: string | null;
+  /** Paid by card inside MDTMS: why the goods must wait, and whether this driver enters the buyer's code now. */
+  card: { waiting: string | null; enter_code: boolean } | null;
   /** The Pit-Stop booked where this driver hands over (giving) or collects (taking). */
   handover_bookings: { giving: DriverHandoverBooking | null; taking: DriverHandoverBooking | null };
   legs: {
@@ -1223,6 +1228,8 @@ export async function getDriverSegmentView(segmentId: number, driverId: number):
     }));
   }
 
+  const legStatus = status === "accepted" && confirmation?.leg_status ? String(confirmation.leg_status) : null;
+  const isLast = plan.legs.every((l) => l.segment_index <= Number(seg.segment_index));
   return {
     number: `${orderId}-${Number(seg.segment_index) + 1}`,
     segment_id: segmentId,
@@ -1264,7 +1271,14 @@ export async function getDriverSegmentView(segmentId: number, driverId: number):
     handover_at: mine ? mine.handover_at.toISOString() : null,
     pitstop: mine?.pitstop ?? null,
     pitstop_options: options,
-    leg_status: status === "accepted" && confirmation?.leg_status ? String(confirmation.leg_status) : null,
+    leg_status: legStatus,
+    card: order?.card_payment
+      ? {
+          waiting: await unpaidCardReason(orderId),
+          enter_code:
+            order.payment_status === "paid" && isCurrent && isLast && legStatus != null && legStatus !== "not_started" && !CLOSED.has(brief.tracking_status),
+        }
+      : null,
     handover_bookings: bookings,
     legs: plan.legs.map((l) => ({
       segment_index: l.segment_index,

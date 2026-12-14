@@ -29,6 +29,7 @@ import { getOrderById, updateOrderRouteSchedule, type OrderContext } from "./ord
 import { isPffPaymentMethod } from "../utils/paymentFlow";
 import { zoneIdsUseAirOrSea } from "../utils/pffAirSeaConstraint";
 import { totalPaymentPackageFactor } from "../models/paymentPackage.model";
+import { isPaidByCard } from "./cardPayment.service";
 import { createUserNotification } from "./notification.service";
 import {
   DEFAULT_PREVIEW_MAX_DEPTH,
@@ -1990,6 +1991,8 @@ export async function requestSegmentQuote(
     );
   }
 
+  await refuseWhenPaidByCard(orderId);
+
   const status = String(seg.cost_status);
   if (status === "manual") {
     throw new RouteCostError(
@@ -2076,6 +2079,12 @@ export async function requestSegmentQuote(
   );
 }
 
+async function refuseWhenPaidByCard(orderId: number): Promise<void> {
+  if (await isPaidByCard(orderId)) {
+    throw new RouteCostError("The buyer has already paid for this delivery, so its prices can no longer change.", 409);
+  }
+}
+
 async function applyQuotedSegmentCost(
   segmentCostId: number,
   quotedCost: number,
@@ -2107,6 +2116,7 @@ async function applyQuotedSegmentCost(
   }
 
   const orderId = Number(seg.order_id);
+  await refuseWhenPaidByCard(orderId);
   const transporterId = Number(seg.transporter_id);
   const pricedZoneId = pricedZoneIdForSegment(seg);
   if (pricedZoneId == null) {

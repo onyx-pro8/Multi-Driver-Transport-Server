@@ -78,6 +78,126 @@ export async function ensurePaymentsSchema(client: PoolClient): Promise<void> {
   await client.query(`CREATE INDEX IF NOT EXISTS idx_stripe_events_received ON stripe_events (received_at DESC);`);
 
   await ensureLedger(client);
+  await ensureCardPayments(client);
+}
+
+/**
+ * Card payments by buyers, what each person earns from them, and money sent
+ * back. The amounts of a payment are fixed when the buyer pays: later changes
+ * to routes, prices or settings never touch them.
+ */
+async function ensureCardPayments(client: PoolClient): Promise<void> {
+  // TRUE: the buyer pays this order by card inside MDTMS. FALSE with "online": seller and buyer arrange it themselves.
+  await client.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS card_payment BOOLEAN NOT NULL DEFAULT FALSE;`);
+  await client.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS card_due_since TIMESTAMPTZ;`);
+  await client.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS card_reminded_at TIMESTAMPTZ;`);
+
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS card_payments (
+      id                SERIAL      PRIMARY KEY,
+      order_id          INTEGER     NOT NULL REFERENCES orders(id),
+      livemode          BOOLEAN     NOT NULL,
+      status            TEXT        NOT NULL DEFAULT 'creating'
+                        CHECK (status IN ('creating', 'open', 'paid', 'stray', 'expired', 'failed')),
+      amount_cents      INTEGER     NOT NULL CHECK (amount_cents > 0),
+      goods_cents       INTEGER     NOT NULL,
+      lines             JSONB       NOT NULL,
+      route_id          INTEGER,
+      session_id        TEXT        UNIQUE,
+      session_url       TEXT,
+      expires_at        TIMESTAMPTZ,
+      payment_intent_id TEXT,
+      charge_id         TEXT        UNIQUE,
+      fee_cents         INTEGER,
+      refunded_cents    INTEGER     NOT NULL DEFAULT 0,
+      cancel_handled    BOOLEAN     NOT NULL DEFAULT FALSE,
+      error             TEXT,
+      checked_at        TIMESTAMPTZ,
+      paid_at           TIMESTAMPTZ,
+      created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+  // One payment page at a time, and never a second one for a paid order.
+  await client.query(
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_card_payments_current ON card_payments (order_id, livemode)
+     WHERE status IN ('creating', 'open', 'paid');`
+  );
+  await client.query(`CREATE INDEX IF NOT EXISTS idx_card_payments_order ON card_payments (order_id);`);
+
+  // One line per job: the goods, each driver's leg, each storage.
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS earning_allocations (
+      id              SERIAL      PRIMARY KEY,
+      card_payment_id INTEGER     NOT NULL REFERENCES card_payments(id),
+      order_id        INTEGER     NOT NULL REFERENCES orders(id),
+      livemode        BOOLEAN     NOT NULL,
+      task_id         TEXT        NOT NULL,
+      kind            TEXT        NOT NULL CHECK (kind IN ('goods', 'transport', 'storage')),
+      payee_user_id   INTEGER     NOT NULL REFERENCES users(id),
+      label           TEXT        NOT NULL,
+      segment_index   INTEGER,
+      booking_id      INTEGER,
+      amount_cents    INTEGER     NOT NULL CHECK (amount_cents > 0),
+      unused_cents    INTEGER     NOT NULL DEFAULT 0 CHECK (unused_cents >= 0),
+      refunded_cents  INTEGER     NOT NULL DEFAULT 0 CHECK (refunded_cents >= 0),
+      status          TEXT        NOT NULL DEFAULT 'waiting'
+                      CHECK (status IN ('waiting', 'ready', 'releasing', 'released', 'cancelled')),
+      milestone_at    TIMESTAMPTZ,
+      eligible_at     TIMESTAMPTZ,
+      transfer_id     TEXT        UNIQUE,
+      reversed_cents  INTEGER     NOT NULL DEFAULT 0 CHECK (reversed_cents >= 0),
+      attempt         INTEGER     NOT NULL DEFAULT 1,
+      failures        INTEGER     NOT NULL DEFAULT 0,
+      try_at          TIMESTAMPTZ,
+      error           TEXT,
+      released_at     TIMESTAMPTZ,
+      created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (card_payment_id, task_id),
+      CHECK (unused_cents + refunded_cents <= amount_cents)
+    );
+  `);
+  await client.query(`CREATE INDEX IF NOT EXISTS idx_earning_allocations_payee ON earning_allocations (payee_user_id, created_at DESC);`);
+  await client.query(`CREATE INDEX IF NOT EXISTS idx_earning_allocations_order ON earning_allocations (order_id);`);
+  await client.query(`CREATE INDEX IF NOT EXISTS idx_earning_allocations_open ON earning_allocations (eligible_at) WHERE status IN ('ready', 'releasing');`);
+
+  // Money going back to the buyer's card.
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS refunds (
+      id               SERIAL      PRIMARY KEY,
+      card_payment_id  INTEGER     NOT NULL REFERENCES card_payments(id),
+      order_id         INTEGER     NOT NULL REFERENCES orders(id),
+      livemode         BOOLEAN     NOT NULL,
+      kind             TEXT        NOT NULL CHECK (kind IN ('stray', 'cancelled', 'storage', 'decision')),
+      amount_cents     INTEGER     NOT NULL CHECK (amount_cents > 0),
+      reason           TEXT,
+      status           TEXT        NOT NULL DEFAULT 'ready'
+                       CHECK (status IN ('collecting', 'ready', 'sending', 'sent', 'done', 'failed')),
+      stripe_refund_id TEXT        UNIQUE,
+      attempt          INTEGER     NOT NULL DEFAULT 1,
+      failures         INTEGER     NOT NULL DEFAULT 0,
+      try_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      error            TEXT,
+      created_by       INTEGER     REFERENCES users(id) ON DELETE SET NULL,
+      created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      done_at          TIMESTAMPTZ
+    );
+  `);
+  await client.query(`CREATE INDEX IF NOT EXISTS idx_refunds_order ON refunds (order_id);`);
+  await client.query(`CREATE INDEX IF NOT EXISTS idx_refunds_open ON refunds (try_at) WHERE status IN ('collecting', 'ready', 'sending');`);
+
+  // The buyer's 6 digits that prove the delivery. Shown to the buyer only.
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS delivery_codes (
+      order_id   INTEGER     PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,
+      code       TEXT        NOT NULL,
+      attempts   INTEGER     NOT NULL DEFAULT 0,
+      used_at    TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
 }
 
 /**

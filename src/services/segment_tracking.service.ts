@@ -6,6 +6,7 @@ import {
 } from "../models/routeConfirmation.model";
 import type { TrackingStatus } from "../models/orderTracking.model";
 import { isTrackingStatus } from "../models/orderTracking.model";
+import { unpaidCardReason } from "./cardPayment.service";
 import { addStatusHistory } from "./order_status.service";
 import { notifyOrderParticipants } from "./notification.service";
 import { syncLegacyOrderStatus, type OrderContext } from "./order.service";
@@ -132,6 +133,8 @@ async function getPaymentRouteId(orderId: number): Promise<number | null> {
 }
 
 async function assertPickupReadyForSegment(seg: SegmentRow): Promise<void> {
+  const unpaid = await unpaidCardReason(seg.order_id);
+  if (unpaid) throw new SegmentTrackingError(unpaid, 409);
   const isPff = isPffPaymentMethod(seg.payment_method);
   const isPaymentLeg = seg.leg_phase === "payment";
   const isGoodsLeg = seg.leg_phase === "goods";

@@ -9,6 +9,7 @@ import {
   type OrderPackageEntry,
   type PackageType,
 } from "../models/package.model";
+import { askBuyerToPay, closePaymentPage, refundCancelledOrder, unpaidCardReason } from "./cardPayment.service";
 import { notifyOrderAudience, notifyUsers, orderLinkFor } from "./notification.service";
 import {
   ORDER_H3_RESOLUTION,
@@ -206,11 +207,11 @@ export async function createOrderFromProduct(buyerId: number, input: ProductOrde
         weight_kg, weight_lbs, package_weight_unit, package_length, package_width, package_height,
         package_dimension_unit, dimensions, status, tracking_status, submitted_at,
         product_id, product_qty, unit_price, goods_total, currency,
-        delivery_date, delivery_slot, temperature)
+        delivery_date, delivery_slot, temperature, card_payment)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
              $16, $17, $18, $19, $20, $21, $22::jsonb, $23, '[]'::jsonb,
              $24, $24, 'lb', $25, $26, $27, 'in', $28, 'submitted', 'AWAITING_CONNECT', NOW(),
-             $29, $30, $31, $32, $33, $34, $35, $36)
+             $29, $30, $31, $32, $33, $34, $35, $36, $37)
      RETURNING id`,
     [
       product.seller_user_id,
@@ -249,6 +250,7 @@ export async function createOrderFromProduct(buyerId: number, input: ProductOrde
       input.delivery_date,
       input.delivery_slot,
       product.temperature,
+      input.payment_type === "online" && product.offer.card,
     ]
   );
   const orderId = Number(inserted.rows[0].id);
@@ -325,7 +327,10 @@ export async function acceptOrder(orderId: number, ctx: OrderContext): Promise<O
   try {
     // Routes are searched for the buyer's delivery day and slot.
     await applyDeliverySchedule(order);
-    return await connectOrderAsSender(orderId, ctx);
+    const accepted = await connectOrderAsSender(orderId, ctx);
+    // A pick-up order has no drivers to wait for, so the buyer can pay now.
+    if (accepted.card_due) await askBuyerToPay(orderId).catch((err) => console.error("[payments] buyer not asked to pay:", err));
+    return accepted;
   } catch (err) {
     const client = await pool.connect();
     try {
@@ -358,26 +363,47 @@ export async function cancelOrder(orderId: number, ctx: OrderContext, reason: st
   const isAdmin = ctx.role === "admin";
   if (!isBuyer && !isSeller && !isAdmin) throw new OrderError("Only the buyer, seller or an admin can cancel", 403);
   if (order.tracking_status === "CANCELLED") throw new OrderError("This order is already cancelled", 409);
+  const unpaidCard = order.card_payment && order.payment_status === "unpaid";
+  const paidCard = order.card_payment && order.payment_status === "paid";
   if (!isAdmin) {
     // A pick-up order waiting at the seller has nothing on the road yet.
     const waitingForBuyer = order.shipping_method === "pickup" && order.tracking_status === "PICKUP_AVAILABLE";
     if (!CANCELLABLE.has(order.tracking_status) && !waitingForBuyer) {
       throw new OrderError("The shipment is already on its way. Ask the System Admin to cancel it.", 409);
     }
-    if (order.route_selection_status === "confirmed") {
+    if (paidCard && order.shipping_method !== "pickup") {
+      throw new OrderError("This order is paid. Ask the System Admin to cancel it; the money then goes back to the buyer's card.", 409);
+    }
+    if (paidCard && isBuyer) {
+      throw new OrderError("You have paid for this order. Ask the seller to cancel it; the money then goes back to your card.", 409);
+    }
+    // Until the buyer has paid by card nothing leaves, so both sides can still step back.
+    if (order.route_selection_status === "confirmed" && !unpaidCard) {
       throw new OrderError("Every driver has confirmed. Ask the System Admin to cancel it.", 409);
     }
   } else if (order.tracking_status === "DELIVERED") {
     throw new OrderError("A delivered order cannot be cancelled", 409);
   }
 
+  const justPaid = () => new OrderError("The buyer paid a moment ago. Look at the order again before you cancel it.", 409);
+  if (unpaidCard) {
+    // If Stripe cannot be reached, a late payment is sent back by itself.
+    const page = await closePaymentPage(orderId).catch((err) => console.error("[payments] payment page not closed:", err));
+    if (page === "paid") throw justPaid();
+  }
+
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    const locked = await client.query(`SELECT product_id, product_qty, stock_held FROM orders WHERE id = $1 FOR UPDATE`, [
-      orderId,
-    ]);
+    const locked = await client.query(
+      `SELECT product_id, product_qty, stock_held, payment_status, tracking_status FROM orders WHERE id = $1 FOR UPDATE`,
+      [orderId]
+    );
     const row = locked.rows[0];
+    if (unpaidCard && row?.payment_status !== "unpaid") throw justPaid();
+    if (["DELIVERED", "CANCELLED"].includes(String(row?.tracking_status))) {
+      throw new OrderError("This order was closed a moment ago", 409);
+    }
     if (row?.stock_held && row.product_id != null) {
       await releaseStock(client, Number(row.product_id), Number(row.product_qty));
     }
@@ -398,6 +424,11 @@ export async function cancelOrder(orderId: number, ctx: OrderContext, reason: st
     throw err;
   } finally {
     client.release();
+  }
+
+  if (paidCard) {
+    // Tried again by itself when this fails.
+    await refundCancelledOrder(orderId, ctx.userId).catch((err) => console.error("[refunds] cancelled order not refunded yet:", err));
   }
 
   try {
@@ -454,11 +485,23 @@ export async function markCollected(orderId: number, ctx: OrderContext): Promise
   if (order.tracking_status !== "CONFIRMED" && order.tracking_status !== "PICKUP_AVAILABLE") {
     throw new OrderError("The seller has to accept the order first", 409);
   }
-  await pool.query(
+  const unpaid = await unpaidCardReason(orderId);
+  if (unpaid) throw new OrderError(unpaid, 409);
+  if (order.card_payment && ctx.role === "sender") {
+    throw new OrderError("Ask the buyer for the delivery code of this order, and enter it to close the order.", 409);
+  }
+  return finishCollection(order, ctx);
+}
+
+/** Closes a pick-up order: the buyer has the goods. */
+export async function finishCollection(order: OrderResponse, ctx: OrderContext): Promise<OrderResponse> {
+  const orderId = order.id;
+  const closed = await pool.query(
     `UPDATE orders SET tracking_status = 'DELIVERED', status = 'received', received_at = NOW(), updated_at = NOW()
-     WHERE id = $1`,
+     WHERE id = $1 AND tracking_status IN ('CONFIRMED', 'PICKUP_AVAILABLE')`,
     [orderId]
   );
+  if (!closed.rowCount) throw new OrderError("This order is already closed", 409);
   await pool.query(`INSERT INTO order_status_history (order_id, status, updated_by) VALUES ($1, 'DELIVERED', $2)`, [
     orderId,
     ctx.userId,

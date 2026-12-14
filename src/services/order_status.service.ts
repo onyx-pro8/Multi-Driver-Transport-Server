@@ -6,6 +6,7 @@ import {
   type TrackingStatus,
   TRACKING_STATUSES,
 } from "../models/orderTracking.model";
+import { unpaidCardReason } from "./cardPayment.service";
 import { getOrderById, syncLegacyOrderStatus, type OrderContext } from "./order.service";
 import { isPffPaymentMethod } from "../utils/paymentFlow";
 import { notifyOrderParticipants, createUserNotification } from "./notification.service";
@@ -192,6 +193,8 @@ export async function updateOrderStatus(
   if (!order) throw new OrderStatusError("Order not found", 404);
 
   await assertRouteConfirmed(orderId);
+  const unpaid = await unpaidCardReason(orderId);
+  if (unpaid) throw new OrderStatusError(unpaid, 409);
 
   if (status !== "DELIVERED") {
     const awaiting = await pool.query(
@@ -334,6 +337,10 @@ export async function updateOrderStatus(
     }
   }
 
+  if (status === "DELIVERED") {
+    await markDelivered(orderId, ctx.userId);
+    return getOrderStatus(orderId, ctx);
+  }
   await pool.query(
     `UPDATE orders SET tracking_status = $2, updated_at = NOW() WHERE id = $1`,
     [orderId, status]
@@ -341,17 +348,25 @@ export async function updateOrderStatus(
   await addStatusHistory(orderId, status, ctx.userId);
   await syncLegacyOrderStatus(orderId, status);
 
-  if (status === "DELIVERED") {
-    await notifyOrderParticipants({
-      order_id: orderId,
-      type: "delivered",
-      title: "Shipment delivered",
-      body: `Shipment #${orderId} was marked as delivered.`,
-      exclude_user_id: ctx.userId,
-    }).catch((err) => console.error("[notifications] delivered failed:", err));
-  }
-
   return getOrderStatus(orderId, ctx);
+}
+
+/** The buyer has the goods: closes a delivered order. Does nothing the second time. */
+export async function markDelivered(orderId: number, actorId: number): Promise<void> {
+  const closed = await pool.query(
+    `UPDATE orders SET tracking_status = 'DELIVERED', updated_at = NOW() WHERE id = $1 AND tracking_status NOT IN ('DELIVERED', 'CANCELLED')`,
+    [orderId]
+  );
+  if (!closed.rowCount) return;
+  await addStatusHistory(orderId, "DELIVERED", actorId);
+  await syncLegacyOrderStatus(orderId, "DELIVERED");
+  await notifyOrderParticipants({
+    order_id: orderId,
+    type: "delivered",
+    title: "Shipment delivered",
+    body: `Shipment #${orderId} was marked as delivered.`,
+    exclude_user_id: actorId,
+  }).catch((err) => console.error("[notifications] delivered failed:", err));
 }
 
 export async function notifyPaymentPickedUpToSender(

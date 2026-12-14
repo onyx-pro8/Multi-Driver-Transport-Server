@@ -2,7 +2,6 @@ import { Response, Router } from "express";
 import { z } from "zod";
 import { AuthenticatedRequest, requireAdmin, requireAuth } from "../dependencies/auth.middleware";
 import {
-  PayoutError,
   getPayoutState,
   listPayees,
   openPayoutDashboard,
@@ -10,16 +9,16 @@ import {
   setPayoutExempt,
   startPayoutRegistration,
 } from "../services/payoutAccount.service";
-import { StripeCallError, StripeNotReadyError } from "../services/stripeGateway.service";
+import { StripeCallError } from "../services/stripeGateway.service";
 
 /** Registration for payouts, for the person themselves and for the admin. */
 export const payoutsRouter = Router();
 payoutsRouter.use(requireAuth);
 
+/** MDTMS's own errors carry a status and a text for people; anything else is only logged. */
 export function sendPaymentError(res: Response, err: unknown, fallback: string) {
-  if (err instanceof PayoutError || err instanceof StripeNotReadyError) {
-    return res.status(err.status).json({ error: err.message });
-  }
+  const status = err instanceof Error ? (err as Error & { status?: unknown }).status : undefined;
+  if (typeof status === "number") return res.status(status).json({ error: (err as Error).message });
   if (err instanceof StripeCallError) {
     console.error("[stripe]", err.code ?? "", err.message);
     return res.status(502).json({ error: "Stripe did not answer as expected. Please try again in a minute." });

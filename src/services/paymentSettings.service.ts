@@ -76,6 +76,11 @@ export async function getPaymentSettings(options: { fresh?: boolean } = {}): Pro
   }
 }
 
+/** Buyers can pay by card on this server now. */
+export async function cardPaymentsOn(): Promise<boolean> {
+  return (await getPaymentSettings()).card_payments && getStripeGateway() != null;
+}
+
 /** The platform has decided what it charges on a card order. */
 export function platformFeeIsSet(s: PaymentSettings): boolean {
   return (s.platform_fee_fixed ?? 0) > 0 || (s.platform_fee_percent ?? 0) > 0;

@@ -5,6 +5,7 @@ import { rollupOrderTotalsFromPackages, totalPackageFactorForEntries } from "../
 import { USER_ROLES, type UserRole } from "../models/userRole.model";
 import { quantityText } from "../utils/format";
 import { listAuditEntries, logAdminAction, type AuditEntry } from "./adminAudit.service";
+import { askBuyerToPay, closePaymentPage } from "./cardPayment.service";
 import { notifyOrderAudience, notifyUsers } from "./notification.service";
 import { getOrderById, type OrderContext } from "./order.service";
 import { getOrderRouteLockInfo } from "./orderRouteLock.service";
@@ -956,7 +957,12 @@ export async function updateOrderAsAdmin(orderId: number, adminId: number, patch
       throw new AdminError(`Use a whole number of ${quantityText(2, product.unit).split(" ")[1]}`, 422);
     }
     if (order.payment_status !== "unpaid") {
-      throw new AdminError("The payment is recorded for the old amount. Record a refund or set it to unpaid first.", 409);
+      throw new AdminError(
+        order.card_payment
+          ? "The buyer paid the old amount by card. Cancel the order, so the money goes back, and let the buyer order again."
+          : "The payment is recorded for the old amount. Record a refund or set it to unpaid first.",
+        409
+      );
     }
     const early = pickup ? order.tracking_status !== "DELIVERED" : BEFORE_ROUTE.has(order.tracking_status);
     if (!early) throw new AdminError("The goods are packed for the road, so the quantity can no longer change.", 409);
@@ -1014,9 +1020,17 @@ export async function updateOrderAsAdmin(orderId: number, adminId: number, patch
 
   if (changes.length === 0) throw new AdminError("Nothing changed", 400);
 
+  const newCardAmount = order.card_payment && changes.some((c) => c.field === "quantity");
+  const justPaid = () => new AdminError("The buyer paid the old amount by card a moment ago, so the quantity can no longer change.", 409);
+  if (newCardAmount && (await closePaymentPage(orderId)) === "paid") throw justPaid();
+
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    if (newCardAmount) {
+      const locked = await client.query(`SELECT payment_status FROM orders WHERE id = $1 FOR UPDATE`, [orderId]);
+      if (locked.rows[0]?.payment_status !== "unpaid") throw justPaid();
+    }
     if (stockDelta > 0) await holdStock(client, product!.product_id!, stockDelta);
     if (stockDelta < 0) await releaseStock(client, product!.product_id!, -stockDelta);
     if (changes.some((c) => c.field === "quantity") && !pickup) {
@@ -1064,6 +1078,8 @@ export async function updateOrderAsAdmin(orderId: number, adminId: number, patch
     driver_ids: driverRelevant ? await selectedRouteDrivers(orderId) : [],
     exclude_user_id: adminId,
   });
+  // The buyer gets the new amount to pay.
+  if (newCardAmount) await askBuyerToPay(orderId).catch((err) => console.error("[payments] buyer not asked to pay:", err));
   return loadOrderForAdmin(orderId, adminId);
 }
 
@@ -1074,7 +1090,12 @@ export async function deleteOrderAsAdmin(orderId: number, adminId: number, reaso
     throw new AdminError("A delivered order stays in the records, so it cannot be deleted.", 409);
   }
   if (order.payment_status === "paid") {
-    throw new AdminError("The payment is recorded as paid. Record the refund first, then delete the order.", 409);
+    throw new AdminError(
+      order.card_payment
+        ? "This order is paid by card. Cancel it first: the money then goes back to the buyer's card."
+        : "The payment is recorded as paid. Record the refund first, then delete the order.",
+      409
+    );
   }
   const why = reason.trim().slice(0, 500);
   if (why.length < 3) throw new AdminError("Say why the order is deleted", 400);

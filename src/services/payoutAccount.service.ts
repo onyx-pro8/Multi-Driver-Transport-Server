@@ -94,6 +94,13 @@ export async function payoutBlockedSql(userRef: string): Promise<string> {
                       WHERE pa.user_id = pu.id AND pa.livemode = ${isLiveMode() ? "TRUE" : "FALSE"} AND pa.status = 'active'))`;
 }
 
+/** SQL that is true when Stripe can send this person money. `userRef` as above. */
+export function payoutActiveSql(userRef: string): string {
+  if (!getStripeGateway()) return "FALSE";
+  return `EXISTS (SELECT 1 FROM payout_accounts pa
+                  WHERE pa.user_id = ${userRef} AND pa.livemode = ${isLiveMode() ? "TRUE" : "FALSE"} AND pa.status = 'active')`;
+}
+
 /** Which of these people may not take MDTMS work yet. */
 export async function blockedPayees(userIds: number[]): Promise<Set<number>> {
   const ids = [...new Set(userIds.filter((id) => Number.isInteger(id) && id > 0))];
@@ -108,13 +115,17 @@ export async function isPayoutBlocked(userId: number): Promise<boolean> {
   return (await blockedPayees([userId])).has(userId);
 }
 
-/** Stripe can send this person money and pay it out to their bank. */
-export async function isPayoutActive(userId: number): Promise<boolean> {
+/** Which of these people Stripe can send money to, and pay out to their bank. */
+export async function activePayees(userIds: number[]): Promise<Set<number>> {
   const result = await pool.query(
-    `SELECT 1 FROM payout_accounts WHERE user_id = $1 AND livemode = $2 AND status = 'active'`,
-    [userId, isLiveMode()]
+    `SELECT x.id FROM unnest($1::int[]) AS x(id) WHERE ${payoutActiveSql("x.id")}`,
+    [[...new Set(userIds)]]
   );
-  return (result.rowCount ?? 0) > 0;
+  return new Set(result.rows.map((r) => Number(r.id)));
+}
+
+export async function isPayoutActive(userId: number): Promise<boolean> {
+  return (await activePayees([userId])).has(userId);
 }
 
 // ---------------------------------------------------------------------------

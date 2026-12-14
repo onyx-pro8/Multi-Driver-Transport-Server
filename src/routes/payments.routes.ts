@@ -2,19 +2,20 @@ import { Response, Router } from "express";
 import { z } from "zod";
 import { AuthenticatedRequest, requireAuth } from "../dependencies/auth.middleware";
 import { PAYMENT_TYPES } from "../models/mdtms.model";
-import { EarningsError, getEarnings } from "../services/earnings.service";
-import { OrderError } from "../services/order.service";
+import { PAYMENT_CURRENCY } from "../models/payments.model";
+import { checkOrderPayment, startCardPayment } from "../services/cardPayment.service";
+import { closeWithDeliveryCode, renewDeliveryCode } from "../services/deliveryCode.service";
+import { getEarnings } from "../services/earnings.service";
 import { changePaymentType, getOrderPayment, setPaymentStatus } from "../services/payment.service";
+import { cardPaymentsOn } from "../services/paymentSettings.service";
+import { getStripeGateway } from "../services/stripeGateway.service";
+import { sendPaymentError } from "./payouts.routes";
 
-/** Draft: Review Payment (record-only) and earnings per participant. */
+/** Draft: Review Payment, paying by card, and earnings per participant. */
 export const paymentsRouter = Router();
 paymentsRouter.use(requireAuth);
 
-function fail(res: Response, err: unknown) {
-  if (err instanceof OrderError || err instanceof EarningsError) return res.status(err.status).json({ error: err.message });
-  console.error("[payments]", err);
-  return res.status(500).json({ error: err instanceof Error ? err.message : "Payment request failed" });
-}
+const fail = (res: Response, err: unknown) => sendPaymentError(res, err, "Payment request failed");
 
 function idParam(value: string | undefined): number | null {
   const id = Number(value);
@@ -24,6 +25,15 @@ function idParam(value: string | undefined): number | null {
 function ctx(req: AuthenticatedRequest) {
   return { userId: req.userId!, role: req.userRole ?? "sender" };
 }
+
+/** Whether buyers can pay by card inside MDTMS, for the listing and checkout pages. */
+paymentsRouter.get("/options", async (_req: AuthenticatedRequest, res: Response) => {
+  try {
+    res.json({ card_payments: await cardPaymentsOn(), currency: PAYMENT_CURRENCY, mode: getStripeGateway()?.mode ?? null });
+  } catch (err) {
+    fail(res, err);
+  }
+});
 
 paymentsRouter.get("/orders/:id", async (req: AuthenticatedRequest, res: Response) => {
   const id = idParam(req.params.id);
@@ -61,6 +71,57 @@ paymentsRouter.patch("/orders/:id/status", async (req: AuthenticatedRequest, res
   if (!parsed.success) return res.status(400).json({ error: "Choose a payment status", details: parsed.error.flatten().fieldErrors });
   try {
     res.json(await setPaymentStatus(id, ctx(req), parsed.data.status, parsed.data.note));
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/** The buyer pays: answers with the address of Stripe's payment page. */
+paymentsRouter.post("/orders/:id/card", async (req: AuthenticatedRequest, res: Response) => {
+  const id = idParam(req.params.id);
+  if (!id) return res.status(400).json({ error: "Invalid order id" });
+  try {
+    res.json(await startCardPayment(id, req.userId!));
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/** The buyer is back from Stripe's page. */
+paymentsRouter.post("/orders/:id/card/check", async (req: AuthenticatedRequest, res: Response) => {
+  const id = idParam(req.params.id);
+  if (!id) return res.status(400).json({ error: "Invalid order id" });
+  try {
+    await checkOrderPayment(id, req.userId!);
+    res.json(await getOrderPayment(id, ctx(req)));
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+const codeSchema = z.object({ code: z.string().trim().regex(/^\d{6}$/) });
+
+/** The last driver, or the seller of a pick-up order, closes the order with the buyer's code. */
+paymentsRouter.post("/orders/:id/code", async (req: AuthenticatedRequest, res: Response) => {
+  const id = idParam(req.params.id);
+  if (!id) return res.status(400).json({ error: "Invalid order id" });
+  const parsed = codeSchema.safeParse(req.body ?? {});
+  if (!parsed.success) return res.status(400).json({ error: "Enter the six digits the buyer gives you" });
+  try {
+    await closeWithDeliveryCode(id, ctx(req), parsed.data.code);
+    res.json({ delivered: true });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/** The buyer asks for a new code. */
+paymentsRouter.post("/orders/:id/code/new", async (req: AuthenticatedRequest, res: Response) => {
+  const id = idParam(req.params.id);
+  if (!id) return res.status(400).json({ error: "Invalid order id" });
+  try {
+    await renewDeliveryCode(id, req.userId!);
+    res.json(await getOrderPayment(id, ctx(req)));
   } catch (err) {
     fail(res, err);
   }

@@ -2,6 +2,7 @@ import { pool } from "../database";
 import type { TimeSlot } from "../models/mdtms.model";
 import type { OrderResponse } from "../models/order.model";
 import type { OrderRouteCostComparisonResponse } from "../models/routeCost.model";
+import { unpaidCardReason } from "./cardPayment.service";
 import { getMdtmsSettings } from "./mdtmsSettings.service";
 import { notifyUsers } from "./notification.service";
 import { OrderError, getOrderById, type OrderContext } from "./order.service";
@@ -182,6 +183,8 @@ export async function markReadyForCollection(orderId: number, ctx: OrderContext)
       409
     );
   }
+  const unpaid = await unpaidCardReason(orderId);
+  if (unpaid) throw new OrderError(unpaid, 409);
   await pool.query(
     `UPDATE orders SET tracking_status = 'PICKUP_AVAILABLE', pickup_ready_at = NOW(), updated_at = NOW() WHERE id = $1`,
     [orderId]

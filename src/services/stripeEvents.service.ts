@@ -1,5 +1,7 @@
 import { pool } from "../database";
+import { checkPaymentBySession } from "./cardPayment.service";
 import { closePayoutAccount, syncPayoutAccount } from "./payoutAccount.service";
+import { syncRefund } from "./refund.service";
 import { getStripeGateway, requireStripe, type StripeEventInfo } from "./stripeGateway.service";
 
 /**
@@ -83,6 +85,17 @@ async function handle(event: StripeEventInfo): Promise<void> {
     }
     case "account.application.deauthorized":
       if (event.account) await closePayoutAccount(event.account);
+      return;
+    case "checkout.session.completed":
+    case "checkout.session.async_payment_succeeded":
+    case "checkout.session.async_payment_failed":
+    case "checkout.session.expired":
+      if (event.object_id) await checkPaymentBySession(event.object_id);
+      return;
+    case "refund.created":
+    case "refund.updated":
+    case "refund.failed":
+      if (event.object_id) await syncRefund(event.object_id);
       return;
     default:
       return;

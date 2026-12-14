@@ -504,6 +504,12 @@ function productOrderFields(row: Record<string, unknown>): ProductOrderFields {
     delivery_slot: row.delivery_slot != null ? String(row.delivery_slot) : null,
     temperature: row.temperature != null ? String(row.temperature) : null,
     payment_status: status === "paid" || status === "refunded" ? status : "unpaid",
+    card_payment: Boolean(row.card_payment),
+    card_due:
+      Boolean(row.card_payment) &&
+      status === "unpaid" &&
+      !["AWAITING_CONNECT", "REJECTED", "CANCELLED", "DELIVERED"].includes(String(row.tracking_status)) &&
+      (row.shipping_method === "pickup" || row.standard_route_selection_status === "confirmed"),
     stock_held: Boolean(row.stock_held),
     cancelled_at: row.cancelled_at ? new Date(String(row.cancelled_at)).toISOString() : null,
     cancel_reason: row.cancel_reason != null ? String(row.cancel_reason) : null,

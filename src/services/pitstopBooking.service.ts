@@ -1,6 +1,6 @@
 import { createHash, randomInt } from "node:crypto";
 import { pool } from "../database";
-import type { Temperature } from "../models/mdtms.model";
+import { storageRatePerHour, type Temperature } from "../models/mdtms.model";
 import { getMdtmsSettings } from "./mdtmsSettings.service";
 import { createUserNotification, listAdminUserIds, notifyOrderAudience, notifyUsers } from "./notification.service";
 import type { OrderContext } from "./order.service";
@@ -503,9 +503,7 @@ export async function checkIn(
     `SELECT temperature, user_rate_per_hour, system_rate_per_hour, use_system_rate FROM pitstop_storages WHERE id = $1`,
     [booking.storage.id]
   );
-  const s = storage.rows[0];
-  const systemRate = num(s.system_rate_per_hour) ?? settings.storage_base_rates[String(s.temperature) as Temperature] ?? 0;
-  const rate = s.use_system_rate ? systemRate : (num(s.user_rate_per_hour) ?? systemRate);
+  const rate = storageRatePerHour(storage.rows[0], settings.storage_base_rates);
   const coldChain = booking.order.temperature === "chilled" || booking.order.temperature === "frozen";
   const problem =
     input.condition === "damaged"
