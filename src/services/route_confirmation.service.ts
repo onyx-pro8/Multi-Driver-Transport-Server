@@ -14,7 +14,7 @@ import type {
 } from "../models/routeConfirmation.model";
 import { isSegmentLegStatus } from "../models/routeConfirmation.model";
 import { PAYMENT_CURRENCY } from "../models/payments.model";
-import { askBuyerToPay, closePaymentPage, isPaidByCard } from "./cardPayment.service";
+import { askBuyerToPay, closePaymentPage, driverCard, isPaidByCard } from "./cardPayment.service";
 import { inTransaction } from "./ledger.service";
 import { addStatusHistory } from "./order_status.service";
 import { createUserNotification, notifyOrderParticipants } from "./notification.service";
@@ -1029,6 +1029,8 @@ export async function listTransporterConfirmations(
             o.pickup_ready_at,
             o.goods_ready_at,
             o.payment_method,
+            o.card_payment,
+            o.payment_status,
             o.payment_packages,
             o.weight_lbs,
             o.package_length,
@@ -1051,6 +1053,10 @@ export async function listTransporterConfirmations(
               FROM route_segment_costs rsc2
               WHERE rsc2.route_id = r.id
             ) AS route_segment_count,
+            NOT EXISTS (
+              SELECT 1 FROM route_segment_costs later
+              WHERE later.route_id = r.id AND later.segment_index > rsc.segment_index
+            ) AS is_last_segment,
             (
               SELECT sc_prev.leg_status
               FROM route_segment_costs rsc_prev
@@ -1197,6 +1203,14 @@ export async function listTransporterConfirmations(
         : row.previous_leg_status == null
           ? null
           : "not_started",
+      card: driverCard({
+        card_payment: Boolean(row.card_payment),
+        payment_status: String(row.payment_status),
+        tracking_status: String(row.order_tracking_status),
+        leg_status: row.status === "accepted" ? String(row.leg_status) : null,
+        current_route: Boolean(row.is_current_selection),
+        last_leg: Boolean(row.is_last_segment),
+      }),
       final_cost: seg?.final_cost ?? null,
       distance_km: seg?.distance_km ?? null,
       currency: seg?.currency ?? "CAD",

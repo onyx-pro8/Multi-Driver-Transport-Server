@@ -470,16 +470,45 @@ export async function checkOrderPayment(orderId: number, buyerId: number): Promi
 // Rules other parts of MDTMS ask about
 // ---------------------------------------------------------------------------
 
+function waitingReason(paymentStatus: string): string | null {
+  if (paymentStatus === "paid") return null;
+  return paymentStatus === "refunded"
+    ? "The payment went back to the buyer, so the goods stay where they are."
+    : "The buyer has not paid yet. The goods can leave once the card payment is in.";
+}
+
 /**
  * Nothing moves before the buyer has paid: why the goods of this order must
  * wait, or null when they need not.
  */
 export async function unpaidCardReason(orderId: number): Promise<string | null> {
-  const result = await pool.query(`SELECT payment_status FROM orders WHERE id = $1 AND card_payment AND payment_status <> 'paid'`, [orderId]);
-  if (!result.rows[0]) return null;
-  return result.rows[0].payment_status === "refunded"
-    ? "The payment went back to the buyer, so the goods stay where they are."
-    : "The buyer has not paid yet. The goods can leave once the card payment is in.";
+  const result = await pool.query(`SELECT payment_status FROM orders WHERE id = $1 AND card_payment`, [orderId]);
+  return result.rows[0] ? waitingReason(String(result.rows[0].payment_status)) : null;
+}
+
+/** What paying by card means for a driver's part of the route. */
+export interface DriverCard {
+  /** Why the goods must wait, or null when they need not. */
+  waiting: string | null;
+  /** This driver is with the buyer next and closes the order with the buyer's code. */
+  enter_code: boolean;
+}
+
+/** `leg_status` is null until the driver has accepted. Null when the order is not paid by card. */
+export function driverCard(leg: {
+  card_payment: boolean;
+  payment_status: string;
+  tracking_status: string;
+  leg_status: string | null;
+  current_route: boolean;
+  last_leg: boolean;
+}): DriverCard | null {
+  if (!leg.card_payment) return null;
+  const hasGoods = leg.leg_status != null && leg.leg_status !== "not_started";
+  return {
+    waiting: waitingReason(leg.payment_status),
+    enter_code: leg.payment_status === "paid" && leg.current_route && leg.last_leg && hasGoods && !CLOSED.has(leg.tracking_status),
+  };
 }
 
 /**

@@ -114,6 +114,8 @@ test("without Stripe keys nothing can be switched on and nobody is blocked", { s
 test("registering: terms, Stripe's page, and the state that comes back", { skip: needsDatabase }, async () => {
   stripe.useInThisProcess();
   const driver = await addPerson(["driver"], { name: "Dora Driver" });
+  // Nothing is switched on, so the menu stays as it was until the person registers.
+  assert.equal((await getPayoutState(driver)).in_menu, false);
   await assert.rejects(startPayoutRegistration(driver, false), /accept the payout terms/);
   const { url } = await startPayoutRegistration(driver, true);
   assert.match(url, /\/register\/acct_/);
@@ -124,6 +126,7 @@ test("registering: terms, Stripe's page, and the state that comes back", { skip:
 
   let state = await refreshPayoutAccount(driver);
   assert.equal(state.status, "incomplete");
+  assert.equal(state.in_menu, true);
   assert.equal(stripe.accounts.get(await accountOf(driver))?.payout_interval, "manual");
   await assert.rejects(openPayoutDashboard(driver), /Finish your registration/);
 
@@ -182,7 +185,9 @@ test("the rule: days to register, reminder, then blocked until registered", { sk
   assert.equal(early.required, true);
   assert.equal(early.blocked, false);
   assert.ok(early.deadline);
+  assert.equal(early.in_menu, true);
   assert.equal((await getPayoutState(buyer)).required, false);
+  assert.equal((await getPayoutState(buyer)).in_menu, false);
 
   // Day 12: one reminder.
   await setRuleStart(new Date(Date.now() - 12 * DAY));

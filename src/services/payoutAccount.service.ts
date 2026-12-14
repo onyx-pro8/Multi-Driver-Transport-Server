@@ -139,6 +139,8 @@ export interface PayoutState {
   mode: StripeMode | null;
   /** This account earns money through MDTMS. */
   applies: boolean;
+  /** Show Payouts in the menu: the rule or card payments are on, or this person has registered before. */
+  in_menu: boolean;
   /** The admin's rule is on. */
   required: boolean;
   /** Cannot take MDTMS work until registered. */
@@ -224,6 +226,7 @@ export async function getPayoutState(userId: number): Promise<PayoutState> {
     available: gateway != null,
     mode: gateway?.mode ?? null,
     applies,
+    in_menu: gateway != null && applies && (settings.payouts_required || settings.card_payments || status !== "none"),
     required,
     blocked: deadline != null && deadline.getTime() <= Date.now(),
     exempt: payee.payout_exempt,

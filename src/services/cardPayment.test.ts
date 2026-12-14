@@ -19,7 +19,7 @@ import { createProduct, getProductById } from "./product.service";
 import { acceptOrder, cancelOrder, markCollected } from "./productOrder.service";
 import { sweepRefunds } from "./refund.service";
 import { applyManualSegmentCost } from "./routeCost.service";
-import { rejectSegment, selectRoute, sendConfirmationToTransporters } from "./route_confirmation.service";
+import { listTransporterConfirmations, rejectSegment, selectRoute, sendConfirmationToTransporters } from "./route_confirmation.service";
 import { updateSegmentLegStatus } from "./segment_tracking.service";
 import { markReadyForCollection } from "./sellerOrder.service";
 
@@ -237,20 +237,30 @@ test("pick-up: pay after the seller accepts, and the buyer's code closes the ord
 
 test("delivery: only the last driver enters the code, and only with the goods", { skip: needsDatabase }, async () => {
   const { id, segments } = await deliveryOrder();
+  const unpaid = (await listTransporterConfirmations(driverCtx(m.drivers[0]))).find((s) => s.segment_id === segments[0])!;
+  assert.match(unpaid.card!.waiting!, /The buyer has not paid yet/);
   await payByCard(stripe, id, m.buyer);
   const code = (await getCardPaymentView(id, "buyer"))!.delivery_code!;
   const { getDriverSegmentView } = await import("./driverInbox.service");
+  // The driver's list of shipments and the page of one leg say the same.
+  const cardOf = async (leg: 0 | 1) => {
+    const page = (await getDriverSegmentView(segments[leg], m.drivers[leg])).card;
+    const list = await listTransporterConfirmations(driverCtx(m.drivers[leg]));
+    assert.deepEqual(list.find((s) => s.segment_id === segments[leg])!.card, page);
+    return page;
+  };
   await updateOrderStatus(id, "PICKUP_AVAILABLE", sellerOf(m));
   await updateSegmentLegStatus(segments[0], "picked_up", driverCtx(m.drivers[0]));
   await assert.rejects(closeWithDeliveryCode(id, driverCtx(m.drivers[0]), code), refused(/Only the driver who brings/, 403));
   await assert.rejects(closeWithDeliveryCode(id, sellerOf(m), code), refused(/Only the driver who brings/, 403));
   await assert.rejects(closeWithDeliveryCode(id, driverCtx(m.drivers[1]), code), refused(/Mark the goods as with you/, 409));
-  assert.deepEqual((await getDriverSegmentView(segments[1], m.drivers[1])).card, { waiting: null, enter_code: false });
+  assert.deepEqual(await cardOf(1), { waiting: null, enter_code: false });
   await updateSegmentLegStatus(segments[1], "in_transit", driverCtx(m.drivers[1]));
-  assert.deepEqual((await getDriverSegmentView(segments[1], m.drivers[1])).card, { waiting: null, enter_code: true });
-  assert.deepEqual((await getDriverSegmentView(segments[0], m.drivers[0])).card, { waiting: null, enter_code: false });
+  assert.deepEqual(await cardOf(1), { waiting: null, enter_code: true });
+  assert.deepEqual(await cardOf(0), { waiting: null, enter_code: false });
   await closeWithDeliveryCode(id, driverCtx(m.drivers[1]), code);
   assert.equal((await order(id)).tracking_status, "DELIVERED");
+  assert.deepEqual(await cardOf(1), { waiting: null, enter_code: false });
   assert.ok((await noticesOf(m.buyer)).includes("Shipment delivered"));
 });
 

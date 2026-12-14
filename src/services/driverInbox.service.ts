@@ -1,7 +1,7 @@
 import { cellToLatLng } from "h3-js";
 import { pool } from "../database";
 import { PAYMENT_CURRENCY } from "../models/payments.model";
-import { unpaidCardReason } from "./cardPayment.service";
+import { driverCard, type DriverCard } from "./cardPayment.service";
 import { getMdtmsSettings } from "./mdtmsSettings.service";
 import { createUserNotification, notifyUsers } from "./notification.service";
 import { OrderError, getOrderById, type OrderContext } from "./order.service";
@@ -1159,8 +1159,8 @@ export interface DriverSegmentView {
   pitstop_options: PitstopOption[];
   /** not_started, picked_up or in_transit once the route is confirmed. */
   leg_status: string | null;
-  /** Paid by card inside MDTMS: why the goods must wait, and whether this driver enters the buyer's code now. */
-  card: { waiting: string | null; enter_code: boolean } | null;
+  /** Only on an order paid by card inside MDTMS. */
+  card: DriverCard | null;
   /** The Pit-Stop booked where this driver hands over (giving) or collects (taking). */
   handover_bookings: { giving: DriverHandoverBooking | null; taking: DriverHandoverBooking | null };
   legs: {
@@ -1272,12 +1272,15 @@ export async function getDriverSegmentView(segmentId: number, driverId: number):
     pitstop: mine?.pitstop ?? null,
     pitstop_options: options,
     leg_status: legStatus,
-    card: order?.card_payment
-      ? {
-          waiting: await unpaidCardReason(orderId),
-          enter_code:
-            order.payment_status === "paid" && isCurrent && isLast && legStatus != null && legStatus !== "not_started" && !CLOSED.has(brief.tracking_status),
-        }
+    card: order
+      ? driverCard({
+          card_payment: order.card_payment,
+          payment_status: order.payment_status,
+          tracking_status: brief.tracking_status,
+          leg_status: legStatus,
+          current_route: isCurrent,
+          last_leg: isLast,
+        })
       : null,
     handover_bookings: bookings,
     legs: plan.legs.map((l) => ({

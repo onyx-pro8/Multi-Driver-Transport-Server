@@ -149,6 +149,8 @@ export interface TransporterConfirmationItem {
   payment_packages: import("./paymentPackage.model").PaymentPackageEntry[];
   route_segment_count: number;
   previous_leg_status: SegmentLegStatus | null;
+  /** Only on an order paid by card inside MDTMS. */
+  card: import("../services/cardPayment.service").DriverCard | null;
   final_cost: number | null;
   distance_km: number | null;
   currency: string;
