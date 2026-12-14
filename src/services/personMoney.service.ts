@@ -4,7 +4,7 @@ import { payeeBalances } from "./ledger.service";
 import { REPORT_DAYS, onHoldSql, type HoldKind } from "./orderHold.service";
 import { getPaymentSettings } from "./paymentSettings.service";
 import { isPayoutActive } from "./payoutAccount.service";
-import { listPayouts, payoutView, runDates, type PayoutView } from "./payout.service";
+import { RUN_HOUR, listPayouts, payoutView, runDates, type PayoutView } from "./payout.service";
 import { getStripeGateway, isLiveMode, type StripeMode } from "./stripeGateway.service";
 
 /**
@@ -51,7 +51,17 @@ export interface PersonMoney {
   next_payout_on: string | null;
   /** Finished jobs wait because the person has not registered for payouts. */
   needs_registration: boolean;
-  rules: { payout_weekday: Weekday; minimum_payout: number; seller_hold_hours: number; service_hold_hours: number; report_days: number };
+  /** The rules as they are now, to show beside the money. `payout_hour` is by the platform's clock. */
+  rules: {
+    weekly_payouts: boolean;
+    payout_weekday: Weekday;
+    payout_hour: number;
+    minimum_payout: number;
+    seller_hold_hours: number;
+    service_hold_hours: number;
+    storage_limit_hours: number;
+    report_days: number;
+  };
   /** The latest ones; the statement has them all. */
   shares: MoneyShare[];
   payouts: PayoutView[];
@@ -230,8 +240,9 @@ export async function getPersonMoney(userId: number, now = new Date()): Promise<
     next_payout_on: settings.weekly_payouts ? runDates(now, settings.payout_weekday).next : null,
     needs_registration: !registered && rows.some((r) => r.status === "ready"),
     rules: {
-      payout_weekday: settings.payout_weekday, minimum_payout: settings.minimum_payout,
-      seller_hold_hours: settings.seller_hold_hours, service_hold_hours: settings.service_hold_hours, report_days: REPORT_DAYS,
+      weekly_payouts: settings.weekly_payouts, payout_weekday: settings.payout_weekday, payout_hour: RUN_HOUR,
+      minimum_payout: settings.minimum_payout, seller_hold_hours: settings.seller_hold_hours,
+      service_hold_hours: settings.service_hold_hours, storage_limit_hours: settings.storage_limit_hours, report_days: REPORT_DAYS,
     },
     shares: rows.map((r) => shareView(r, registered, now)),
     payouts,

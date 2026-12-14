@@ -116,7 +116,10 @@ test("a job from the payment to the bank", { skip: needsDatabase }, async () => 
 test("the next payout day and the rules come from the settings", { skip: needsDatabase }, async () => {
   const money = await getPersonMoney(m.seller, new Date("2026-12-11T13:00:00Z"));
   assert.deepEqual([money.mode, money.currency, money.next_payout_on], ["test", "CAD", "2026-12-11"]);
-  assert.deepEqual(money.rules, { payout_weekday: "friday", minimum_payout: 10, seller_hold_hours: 72, service_hold_hours: 24, report_days: 14 });
+  assert.deepEqual(money.rules, {
+    weekly_payouts: true, payout_weekday: "friday", payout_hour: 9, minimum_payout: 10,
+    seller_hold_hours: 72, service_hold_hours: 24, storage_limit_hours: 12, report_days: 14,
+  });
   await updatePaymentSettings({ weekly_payouts: false });
   assert.equal((await getPersonMoney(m.seller)).next_payout_on, null);
 });

@@ -23,7 +23,7 @@ export type PayoutKind = "weekly" | "withdraw" | "stripe";
 type PayoutStatus = "ready" | "sending" | "sent" | "paid" | "failed" | "canceled";
 
 /** The weekly run starts at this hour on the payout day, Toronto time. */
-const RUN_HOUR = 9;
+export const RUN_HOUR = 9;
 /** Stripe lets money wait on an account for 90 days; after this many it goes out, however little it is. */
 const OLD_DAYS = 60;
 /** Stripe can still report a paid payout as failed for five working days. */
@@ -397,7 +397,7 @@ export async function syncPayout(accountId: string, stripePayoutId: string): Pro
 // The weekly run
 // ---------------------------------------------------------------------------
 
-/** The last payout day that has started (at 09:00 in Toronto) and the next one, as dates. */
+/** The last payout day that has started (at RUN_HOUR in Toronto) and the next one, as dates. */
 export function runDates(now: Date, weekday: Weekday): { last: string; next: string } {
   const parts = Object.fromEntries(
     new Intl.DateTimeFormat("en-CA", { timeZone: PAYOUT_TIME_ZONE, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hourCycle: "h23" })
