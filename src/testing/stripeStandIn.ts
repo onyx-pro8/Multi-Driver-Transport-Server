@@ -191,6 +191,20 @@ export class StripeStandIn {
     this.emit(`payout.${status}`, p, p.account);
   }
 
+  private refund(charge: Json, amount: number, metadata: Json): Json {
+    charge.refunded += amount;
+    this.platform.available -= amount;
+    const r: Json = { id: this.id("re"), object: "refund", charge: charge.id, amount, status: "succeeded", metadata };
+    this.refunds.set(r.id, r);
+    this.emit("refund.created", r);
+    return r;
+  }
+
+  /** Somebody gives money back on Stripe's own website. */
+  refundByHand(chargeId: string, amount: number): void {
+    this.refund(this.charges.get(chargeId)!, amount, {});
+  }
+
   openDispute(chargeId: string, amount?: number): string {
     const c = this.charges.get(chargeId)!;
     const d: Json = {
@@ -430,15 +444,10 @@ export class StripeStandIn {
       const amount = whole(body.amount);
       const from = this.account(t.destination);
       if (amount > t.amount - t.amount_reversed) throw new Refuse("parameter_invalid", "More than is left of this transfer");
-      const settled = this.charges.get(t.source_transaction)?.settled;
-      if ((settled ? from.available : from.pending) < amount) throw new Refuse("balance_insufficient", "The account does not have enough money");
-      if (settled) {
-        from.available -= amount;
-        this.platform.available += amount;
-      } else {
-        from.pending -= amount;
-        this.platform.pending += amount;
-      }
+      // Only money that has settled can be taken back.
+      if (from.available < amount) throw new Refuse("balance_insufficient", "The connected account does not have enough available money");
+      from.available -= amount;
+      this.platform.available += amount;
       t.amount_reversed += amount;
       const r: Json = { id: this.id("trr"), object: "transfer_reversal", amount, transfer: t.id, metadata: body.metadata ?? {} };
       t.reversals.push(r);
@@ -449,14 +458,10 @@ export class StripeStandIn {
     if (at("POST", /^\/v1\/refunds$/)) {
       const c = this.charges.get(body.charge);
       if (!c) throw new Refuse("resource_missing", `No such charge: ${body.charge}`);
+      if ([...this.disputes.values()].some((d) => d.charge === c.id && d.status !== "won")) throw new Refuse("charge_disputed", "The charge has been charged back");
       const amount = whole(body.amount);
       if (c.refunded + amount > c.amount) throw new Refuse("charge_already_refunded", "More than is left of this payment");
-      c.refunded += amount;
-      this.platform.available -= amount;
-      const r: Json = { id: this.id("re"), object: "refund", charge: c.id, amount, status: "succeeded", metadata: body.metadata ?? {} };
-      this.refunds.set(r.id, r);
-      this.emit("refund.created", r);
-      return r;
+      return this.refund(c, amount, body.metadata ?? {});
     }
     if (at("GET", /^\/v1\/refunds$/)) return list([...this.refunds.values()].filter((r) => !body.charge || r.charge === body.charge));
     if ((m = at("GET", /^\/v1\/refunds\/([^/]+)$/))) return this.refunds.get(m[1]) ?? this.missing("refund", m[1]);

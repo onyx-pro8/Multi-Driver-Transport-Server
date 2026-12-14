@@ -94,6 +94,17 @@ export async function payeeBalances(db: Db, userId: number, livemode: boolean): 
   return { pending_cents: of("payee_pending"), available_cents: of("payee_available"), in_payout_cents: of("payee_in_payout") };
 }
 
+/** The total of one account for one order. Signs as stored. */
+export async function orderTotal(db: Db, order: { order_id: number; livemode: boolean }, account: LedgerAccount): Promise<number> {
+  const result = await db.query(
+    `SELECT COALESCE(SUM(e.amount_cents), 0)::bigint AS cents
+     FROM ledger_entries e JOIN ledger_transactions t ON t.id = e.transaction_id
+     WHERE t.order_id = $1 AND t.livemode = $2 AND e.account = $3`,
+    [order.order_id, order.livemode, account]
+  );
+  return Number(result.rows[0].cents);
+}
+
 /** The total of every account, for the admin's overview. Signs as stored. */
 export async function accountTotals(livemode: boolean, db: Db = pool): Promise<Record<LedgerAccount, number>> {
   const result = await db.query(

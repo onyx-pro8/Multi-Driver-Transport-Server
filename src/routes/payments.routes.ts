@@ -6,7 +6,8 @@ import { PAYMENT_CURRENCY } from "../models/payments.model";
 import { checkOrderPayment, startCardPayment } from "../services/cardPayment.service";
 import { closeWithDeliveryCode, renewDeliveryCode } from "../services/deliveryCode.service";
 import { getEarnings } from "../services/earnings.service";
-import { BUYER_PROBLEMS, addAdminHold, liftHold, listHolds, reportBuyerProblem, type BuyerProblem } from "../services/orderHold.service";
+import { decideMoney, getOrderMoney, letThemKeep } from "../services/moneyDecision.service";
+import { BUYER_PROBLEMS, addAdminHold, liftHold, reportBuyerProblem, type BuyerProblem } from "../services/orderHold.service";
 import { changePaymentType, getOrderPayment, setPaymentStatus } from "../services/payment.service";
 import { cardPaymentsOn, getPaymentSettings } from "../services/paymentSettings.service";
 import { getStripeGateway } from "../services/stripeGateway.service";
@@ -152,6 +153,49 @@ paymentsRouter.post("/orders/:id/problem", async (req: AuthenticatedRequest, res
   }
 });
 
+/** For the System Admin: each share of an order paid by card, and what can still be done about it. */
+paymentsRouter.get("/orders/:id/money", requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  const id = idParam(req.params.id);
+  if (!id) return res.status(400).json({ error: "Invalid order id" });
+  try {
+    res.json(await getOrderMoney(id));
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+const decisionSchema = z.object({
+  lines: z.array(z.object({ share_id: z.number().int().positive().nullable(), amount: z.number().min(0).max(1_000_000) })).max(100),
+  reason: z.string().trim().min(5, "Say in a few words why").max(500),
+  release_rest: z.boolean(),
+});
+
+/** The System Admin decides what the buyer gets back, and from whose share. */
+paymentsRouter.post("/orders/:id/decide", requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  const id = idParam(req.params.id);
+  if (!id) return res.status(400).json({ error: "Invalid order id" });
+  const parsed = decisionSchema.safeParse(req.body ?? {});
+  if (!parsed.success) return res.status(400).json({ error: "Check the amounts and say why", details: parsed.error.flatten().fieldErrors });
+  try {
+    await decideMoney(id, req.userId!, parsed.data);
+    res.json(await getOrderMoney(id));
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/** Money Stripe does not give back yet: the person keeps it, and MDTMS pays. */
+paymentsRouter.post("/deductions/:id/keep", requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  const id = idParam(req.params.id);
+  if (!id) return res.status(400).json({ error: "Invalid number" });
+  try {
+    const { order_id } = await letThemKeep(id, req.userId!);
+    res.json(await getOrderMoney(order_id));
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
 const reasonSchema = z.object({ reason: z.string().trim().min(5, "Say why").max(900) });
 
 paymentsRouter.post("/orders/:id/hold", requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
@@ -161,7 +205,7 @@ paymentsRouter.post("/orders/:id/hold", requireAdmin, async (req: AuthenticatedR
   if (!parsed.success) return res.status(400).json({ error: "Say why the money is held", details: parsed.error.flatten().fieldErrors });
   try {
     await addAdminHold(id, req.userId!, parsed.data.reason);
-    res.json(await listHolds(id));
+    res.json(await getOrderMoney(id));
   } catch (err) {
     fail(res, err);
   }
@@ -176,7 +220,7 @@ paymentsRouter.post("/holds/:id/lift", requireAdmin, async (req: AuthenticatedRe
   if (!parsed.success) return res.status(400).json({ error: "Say what you decided", details: parsed.error.flatten().fieldErrors });
   try {
     const { order_id } = await liftHold(id, req.userId!, parsed.data.note);
-    res.json(await listHolds(order_id));
+    res.json(await getOrderMoney(order_id));
   } catch (err) {
     fail(res, err);
   }

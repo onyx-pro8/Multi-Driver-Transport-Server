@@ -174,9 +174,10 @@ async function returnUnusedStorage(client: Db, payment: { id: number; order_id: 
 // Releasing a share
 // ---------------------------------------------------------------------------
 
-/** SQL: this share (alias a, its order o) may go to its owner now. */
+/** SQL: this share (alias a, its order o, its card payment p) may go to its owner now. */
 const mayReleaseSql = () =>
-  `a.eligible_at <= NOW() AND o.tracking_status <> 'CANCELLED' AND NOT ${onHoldSql("a")} AND ${payoutActiveSql("a.payee_user_id")}`;
+  `a.eligible_at <= NOW() AND (o.tracking_status <> 'CANCELLED' OR p.decided_at IS NOT NULL)
+   AND NOT ${onHoldSql("a")} AND ${payoutActiveSql("a.payee_user_id")}`;
 
 /** Moves one share to its owner's Stripe account. Returns false when it cannot go now. */
 export async function releaseShare(id: number): Promise<boolean> {
@@ -185,7 +186,7 @@ export async function releaseShare(id: number): Promise<boolean> {
   const claimed = await pool.query(
     `WITH due AS (
        SELECT a.id, a.status AS was, ${mayReleaseSql()} AS free
-       FROM earning_allocations a JOIN orders o ON o.id = a.order_id
+       FROM earning_allocations a JOIN orders o ON o.id = a.order_id JOIN card_payments p ON p.id = a.card_payment_id
        WHERE a.id = $1 AND a.livemode = $2 AND COALESCE(a.try_at, NOW()) <= NOW()
          AND (a.status = 'releasing' OR (a.status = 'ready' AND ${mayReleaseSql()}))
        FOR UPDATE OF a
@@ -297,7 +298,7 @@ export async function sweepShares(limit = 25): Promise<void> {
   );
   for (const row of unchecked.rows) await settleOrder(Number(row.order_id));
   const due = await pool.query(
-    `SELECT a.id FROM earning_allocations a JOIN orders o ON o.id = a.order_id
+    `SELECT a.id FROM earning_allocations a JOIN orders o ON o.id = a.order_id JOIN card_payments p ON p.id = a.card_payment_id
      WHERE a.livemode = $1 AND COALESCE(a.try_at, NOW()) <= NOW() AND (a.status = 'releasing' OR (a.status = 'ready' AND ${mayReleaseSql()}))
      ORDER BY a.eligible_at LIMIT $2`,
     [isLiveMode(), limit]

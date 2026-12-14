@@ -123,6 +123,9 @@ export interface RefundSnapshot {
   status: "pending" | "succeeded" | "failed";
   amount_cents: number;
   failure_reason: string | null;
+  charge_id: string | null;
+  /** The MDTMS refund it belongs to; null when it was made in Stripe itself. */
+  refund_id: number | null;
 }
 
 export interface DisputeSnapshot {
@@ -203,7 +206,10 @@ export interface StripeGateway {
   }): Promise<{ id: string }>;
   /** Finds a transfer made earlier for this allocation, for when the answer got lost. */
   findTransfer(input: { order_id: number; allocation_id: number }): Promise<{ id: string } | null>;
-  reverseTransfer(input: { transfer_id: string; refund_line_id: number; amount_cents: number; key: string }): Promise<{ id: string }>;
+  /** Takes money back from a person's Stripe account. Works only while their available balance is large enough. */
+  reverseTransfer(input: { transfer_id: string; deduction_id: number; amount_cents: number; key: string }): Promise<{ id: string }>;
+  /** Finds a reversal made earlier for this deduction, for when the answer got lost. */
+  findReversal(input: { transfer_id: string; deduction_id: number }): Promise<{ id: string } | null>;
 
   createRefund(input: { charge_id: string; refund_id: number; order_id: number; amount_cents: number; key: string }): Promise<RefundSnapshot>;
   getRefund(id: string): Promise<RefundSnapshot>;
@@ -235,7 +241,14 @@ const numberOrNull = (value: unknown): number | null => {
 
 function readRefund(r: Stripe.Refund): RefundSnapshot {
   const status = r.status === "succeeded" ? "succeeded" : r.status === "failed" || r.status === "canceled" ? "failed" : "pending";
-  return { id: r.id, status, amount_cents: r.amount, failure_reason: r.failure_reason ?? null };
+  return {
+    id: r.id,
+    status,
+    amount_cents: r.amount,
+    failure_reason: r.failure_reason ?? null,
+    charge_id: idOf(r.charge),
+    refund_id: numberOrNull(r.metadata?.mdtms_refund_id),
+  };
 }
 
 function readPayout(p: Stripe.Payout): PayoutSnapshot {
@@ -429,10 +442,18 @@ export function createStripeGateway(config: StripeConfig): StripeGateway {
       call(async () => {
         const reversal = await stripe.transfers.createReversal(
           input.transfer_id,
-          { amount: input.amount_cents, metadata: { mdtms_refund_line_id: String(input.refund_line_id) } },
+          { amount: input.amount_cents, metadata: { mdtms_deduction_id: String(input.deduction_id) } },
           { idempotencyKey: input.key }
         );
         return { id: reversal.id };
+      }),
+
+    findReversal: (input) =>
+      call(async () => {
+        for await (const r of stripe.transfers.listReversals(input.transfer_id, { limit: 100 })) {
+          if (numberOrNull(r.metadata?.mdtms_deduction_id) === input.deduction_id) return { id: r.id };
+        }
+        return null;
       }),
 
     createRefund: (input) =>

@@ -79,6 +79,7 @@ export async function ensurePaymentsSchema(client: PoolClient): Promise<void> {
 
   await ensureLedger(client);
   await ensureCardPayments(client);
+  await ensureDecisions(client);
   await ensurePayouts(client);
 }
 
@@ -222,6 +223,58 @@ async function ensureCardPayments(client: PoolClient): Promise<void> {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
   `);
+}
+
+/** Payments a buyer's bank disputes, and money the System Admin takes from people's shares. */
+async function ensureDecisions(client: PoolClient): Promise<void> {
+  // An order cancelled after the goods had left: set when the System Admin has decided who is still paid.
+  await client.query(`ALTER TABLE card_payments ADD COLUMN IF NOT EXISTS decided_at TIMESTAMPTZ;`);
+
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS payment_disputes (
+      id                SERIAL      PRIMARY KEY,
+      stripe_dispute_id TEXT        NOT NULL UNIQUE,
+      card_payment_id   INTEGER     NOT NULL REFERENCES card_payments(id),
+      order_id          INTEGER     NOT NULL REFERENCES orders(id),
+      livemode          BOOLEAN     NOT NULL,
+      amount_cents      INTEGER     NOT NULL,
+      reason            TEXT,
+      status            TEXT        NOT NULL,
+      outcome           TEXT        CHECK (outcome IN ('won', 'lost')),
+      answer_by         TIMESTAMPTZ,
+      checked_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      closed_at         TIMESTAMPTZ
+    );
+  `);
+  await client.query(`CREATE INDEX IF NOT EXISTS idx_payment_disputes_order ON payment_disputes (order_id);`);
+
+  // What a decision takes from one person's share ("share": not released yet, "transfer": from their Stripe
+  // account) or what MDTMS pays itself ("platform"). Without a refund it covers money the buyer already got back.
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS deductions (
+      id            SERIAL      PRIMARY KEY,
+      order_id      INTEGER     NOT NULL REFERENCES orders(id),
+      livemode      BOOLEAN     NOT NULL,
+      refund_id     INTEGER     REFERENCES refunds(id),
+      allocation_id INTEGER     REFERENCES earning_allocations(id),
+      source        TEXT        NOT NULL CHECK (source IN ('share', 'transfer', 'platform')),
+      covers        TEXT        NOT NULL CHECK (covers IN ('refund', 'refund_losses', 'dispute_losses')),
+      amount_cents  INTEGER     NOT NULL CHECK (amount_cents > 0),
+      reason        TEXT        NOT NULL,
+      status        TEXT        NOT NULL CHECK (status IN ('ready', 'sending', 'done', 'given_up')),
+      reversal_id   TEXT        UNIQUE,
+      attempt       INTEGER     NOT NULL DEFAULT 1,
+      failures      INTEGER     NOT NULL DEFAULT 0,
+      try_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      error         TEXT,
+      created_by    INTEGER     REFERENCES users(id) ON DELETE SET NULL,
+      created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+  await client.query(`CREATE INDEX IF NOT EXISTS idx_deductions_order ON deductions (order_id);`);
+  await client.query(`CREATE INDEX IF NOT EXISTS idx_deductions_open ON deductions (try_at) WHERE status IN ('ready', 'sending');`);
 }
 
 /** Money on its way from people's Stripe accounts to their banks. */

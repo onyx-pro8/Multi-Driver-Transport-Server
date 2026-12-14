@@ -1,4 +1,6 @@
 import { sweepCardPayments } from "./cardPayment.service";
+import { sweepDisputes } from "./dispute.service";
+import { sweepDeductions } from "./moneyDecision.service";
 import { sweepPayouts } from "./payout.service";
 import { recheckPayoutAccounts, sendPayoutRuleNotices } from "./payoutAccount.service";
 import { sweepRefunds } from "./refund.service";
@@ -12,6 +14,8 @@ const steps: [string, () => Promise<unknown>][] = [
   ["registration checks", () => recheckPayoutAccounts()],
   ["card payments", () => sweepCardPayments()],
   ["refunds", () => sweepRefunds()],
+  ["disputes", () => sweepDisputes()],
+  ["money to take back", () => sweepDeductions()],
   ["shares", () => sweepShares()],
   ["payouts", () => sweepPayouts()],
 ];

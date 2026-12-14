@@ -1,8 +1,8 @@
 import { pool } from "../database";
 import { checkPaymentBySession } from "./cardPayment.service";
+import { syncAnyRefund, syncDispute } from "./dispute.service";
 import { syncPayout } from "./payout.service";
 import { closePayoutAccount, syncPayoutAccount } from "./payoutAccount.service";
-import { syncRefund } from "./refund.service";
 import { getStripeGateway, requireStripe, type StripeEventInfo } from "./stripeGateway.service";
 
 /**
@@ -96,7 +96,14 @@ async function handle(event: StripeEventInfo): Promise<void> {
     case "refund.created":
     case "refund.updated":
     case "refund.failed":
-      if (event.object_id) await syncRefund(event.object_id);
+      if (event.object_id) await syncAnyRefund(event.object_id);
+      return;
+    case "charge.dispute.created":
+    case "charge.dispute.updated":
+    case "charge.dispute.closed":
+    case "charge.dispute.funds_withdrawn":
+    case "charge.dispute.funds_reinstated":
+      if (event.object_id) await syncDispute(event.object_id);
       return;
     case "payout.created":
     case "payout.updated":

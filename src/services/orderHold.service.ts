@@ -81,7 +81,7 @@ async function waitingPayees(orderId: number): Promise<number[]> {
   return result.rows.map((r) => Number(r.payee_user_id));
 }
 
-async function tellPayees(orderId: number, title: string, body: string, except: number | null = null): Promise<void> {
+export async function tellPayees(orderId: number, title: string, body: string, except: number | null = null): Promise<void> {
   await notifyUsers({ user_ids: await waitingPayees(orderId), order_id: orderId, type: "payment", title, body, link: "/payouts", exclude_user_id: except });
 }
 
@@ -107,12 +107,15 @@ export async function reportBlockedReason(orderId: number): Promise<string | nul
     `SELECT o.card_payment AND o.payment_status = 'paid' AS paid, o.tracking_status,
             (SELECT MAX(h.timestamp) FROM order_status_history h WHERE h.order_id = o.id AND h.status = 'DELIVERED')
               < NOW() - ($2 || ' days')::interval AS late,
-            EXISTS (SELECT 1 FROM order_holds h WHERE h.order_id = o.id AND h.kind = 'buyer' AND h.lifted_at IS NULL) AS open
+            EXISTS (SELECT 1 FROM order_holds h WHERE h.order_id = o.id AND h.kind = 'buyer' AND h.lifted_at IS NULL) AS open,
+            (SELECT COALESCE(d.outcome, 'open') FROM payment_disputes d WHERE d.order_id = o.id AND d.outcome IS DISTINCT FROM 'won' LIMIT 1) AS dispute
      FROM orders o WHERE o.id = $1`,
     [orderId, String(REPORT_DAYS)]
   );
   const row = result.rows[0];
   if (!row?.paid) return "Problems are reported here for orders paid by card.";
+  if (row.dispute === "open") return "Your bank is looking into this payment. Its answer counts.";
+  if (row.dispute === "lost") return "Your bank has given you this payment back.";
   if (row.tracking_status === "CANCELLED") return "This order is cancelled.";
   if (row.open) return "You have already reported a problem. The System Admin is looking into it.";
   if (row.tracking_status === "DELIVERED" && row.late) return `Problems can be reported until ${REPORT_DAYS} days after the delivery.`;
@@ -176,13 +179,18 @@ export async function liftHold(holdId: number, adminId: number, note: string): P
   const row = result.rows[0];
   if (!row) throw new HoldError("This hold is already lifted", 409);
   const orderId = Number(row.order_id);
-  if (row.kind === "buyer") {
+  await tellLifted(orderId, row.kind === "buyer" ? Number(row.receiver_user_id) : null, text);
+  return { order_id: orderId };
+}
+
+/** Tells the buyer that their report is closed, and the people paid by the order when nothing holds their money any more. */
+export async function tellLifted(orderId: number, reporterId: number | null, note: string): Promise<void> {
+  if (reporterId != null) {
     await notifyUsers({
-      user_ids: [Number(row.receiver_user_id)], order_id: orderId, type: "payment", link: orderLinkFor("buyer", orderId),
-      title: `Your report about order #${orderId} is closed`, body: `The System Admin decided: ${text}`,
+      user_ids: [reporterId], order_id: orderId, type: "payment", link: orderLinkFor("buyer", orderId),
+      title: `Your report about order #${orderId} is closed`, body: `The System Admin decided: ${note}`,
     });
   }
   const left = await pool.query(`SELECT 1 FROM order_holds WHERE order_id = $1 AND lifted_at IS NULL LIMIT 1`, [orderId]);
   if (!left.rowCount) await tellPayees(orderId, `Money of order #${orderId} is no longer on hold`, "It is released at its usual time.");
-  return { order_id: orderId };
 }

@@ -1,7 +1,7 @@
 import type { PoolClient } from "pg";
 import { pool } from "../database";
 import { cadText } from "../models/payments.model";
-import { inTransaction, postLedger, type LedgerLine } from "./ledger.service";
+import { inTransaction, orderTotal, postLedger, type LedgerLine } from "./ledger.service";
 import { notifyOrderAudience, notifyUsers, orderLinkFor } from "./notification.service";
 import { StripeCallError, getStripeGateway, isLiveMode, requireStripe, type RefundSnapshot } from "./stripeGateway.service";
 
@@ -21,6 +21,10 @@ export type RefundStatus = "collecting" | "ready" | "sending" | "sent" | "done" 
 
 /** After this many refusals the System Admin is told. It is still tried again now and then. */
 const ALERT_AFTER = 3;
+
+/** SQL: the buyer's bank disputes this payment, with this outcome. `payment` is a column with its table, such as `p.id`. */
+const disputedSql = (payment: string, outcome: "IS NULL" | "= 'lost'") =>
+  `EXISTS (SELECT 1 FROM payment_disputes d WHERE d.card_payment_id = ${payment} AND d.outcome ${outcome})`;
 
 type Db = Pick<PoolClient, "query">;
 
@@ -61,18 +65,23 @@ export async function addRefund(db: Db, input: NewRefund): Promise<number> {
   return Number(saved.rows[0].id);
 }
 
-/** Sends one refund that is ready. Returns false when there is nothing to do now. */
+/**
+ * Sends one refund that is ready. Returns false when there is nothing to do
+ * now. While a bank looks into the payment Stripe sends nothing back, so the
+ * refund waits; once the bank has given the money back itself, it is dropped.
+ */
 export async function sendRefund(id: number): Promise<boolean> {
   const stripe = requireStripe();
   // "sending" for more than ten minutes: the server stopped, or Stripe's answer got lost.
   const claimed = await pool.query(
     `WITH due AS (
        SELECT id, status AS was FROM refunds
-       WHERE id = $1 AND livemode = $2 AND status IN ('ready', 'sending') AND try_at <= NOW() FOR UPDATE
+       WHERE id = $1 AND livemode = $2 AND status IN ('ready', 'sending') AND try_at <= NOW() AND NOT ${disputedSql("refunds.card_payment_id", "IS NULL")}
+       FOR UPDATE
      )
      UPDATE refunds r SET status = 'sending', try_at = NOW() + INTERVAL '10 minutes', updated_at = NOW()
      FROM due, card_payments p WHERE r.id = due.id AND p.id = r.card_payment_id
-     RETURNING r.*, due.was, p.charge_id`,
+     RETURNING r.*, due.was, p.charge_id, ${disputedSql("p.id", "= 'lost'")} AS lost`,
     [id, isLiveMode()]
   );
   const row = claimed.rows[0];
@@ -88,6 +97,10 @@ export async function sendRefund(id: number): Promise<boolean> {
         attempt += 1;
         await pool.query(`UPDATE refunds SET attempt = $2 WHERE id = $1`, [id, attempt]);
       }
+    }
+    if (!sent && row.lost) {
+      await dropRefund(id);
+      return false;
     }
     sent ??= await stripe.createRefund({
       charge_id: chargeId,
@@ -127,6 +140,23 @@ export async function sendRefund(id: number): Promise<boolean> {
     }
     throw err;
   }
+}
+
+/** The buyer's bank has given the whole payment back: what MDTMS still wanted to send covers part of that. */
+async function dropRefund(id: number): Promise<void> {
+  await inTransaction(async (client) => {
+    const dropped = await client.query(
+      `UPDATE refunds SET status = 'failed', error = 'The buyer''s bank had already given the money back', done_at = NOW(), updated_at = NOW()
+       WHERE id = $1 AND status = 'sending' RETURNING order_id, livemode, amount_cents`,
+      [id]
+    );
+    const row = dropped.rows[0];
+    if (!row) return;
+    await postLedger(client, {
+      reference: `refund-dropped:${id}`, kind: "refund_dropped", livemode: Boolean(row.livemode), order_id: Number(row.order_id),
+      lines: [{ account: "refunds_payable", amount_cents: Number(row.amount_cents) }, { account: "dispute_losses", amount_cents: -Number(row.amount_cents) }],
+    });
+  });
 }
 
 /** Saves what Stripe says about a refund and moves the money in the record. */
@@ -206,18 +236,27 @@ async function updateOrderAfterRefund(client: Db, cardPaymentId: number): Promis
   );
 }
 
-/** Stripe changed a refund. Refunds made outside MDTMS are left alone. */
-export async function syncRefund(stripeRefundId: string): Promise<void> {
-  const known = await pool.query(`SELECT id FROM refunds WHERE stripe_refund_id = $1 AND livemode = $2`, [stripeRefundId, isLiveMode()]);
-  if (!known.rows[0]) return;
-  await recordRefund(Number(known.rows[0].id), await requireStripe().getRefund(stripeRefundId));
+/** Stripe changed a refund. Returns it when MDTMS did not make it, otherwise null. */
+export async function syncRefund(stripeRefundId: string): Promise<RefundSnapshot | null> {
+  const now = await requireStripe().getRefund(stripeRefundId);
+  // Stripe's message can be faster than its answer: then only the MDTMS number on the refund tells which one it is.
+  const known = await pool.query(
+    `SELECT r.id FROM refunds r JOIN card_payments p ON p.id = r.card_payment_id
+     WHERE r.livemode = $1 AND (r.stripe_refund_id = $2 OR (r.stripe_refund_id IS NULL AND r.id = $3 AND p.charge_id = $4))
+     ORDER BY r.stripe_refund_id NULLS LAST LIMIT 1`,
+    [isLiveMode(), stripeRefundId, now.refund_id, now.charge_id]
+  );
+  if (!known.rows[0]) return now;
+  await recordRefund(Number(known.rows[0].id), now);
+  return null;
 }
 
 /** Refunds still to send, and ones sent some days ago whose end never arrived. */
 export async function sweepRefunds(limit = 10): Promise<void> {
   if (!getStripeGateway()) return;
   const due = await pool.query(
-    `SELECT id FROM refunds WHERE livemode = $1 AND status IN ('ready', 'sending') AND try_at <= NOW() ORDER BY try_at LIMIT $2`,
+    `SELECT id FROM refunds WHERE livemode = $1 AND status IN ('ready', 'sending') AND try_at <= NOW() AND NOT ${disputedSql("refunds.card_payment_id", "IS NULL")}
+     ORDER BY try_at LIMIT $2`,
     [isLiveMode(), limit]
   );
   for (const row of due.rows) {
@@ -265,7 +304,8 @@ export async function refundRest(
      WHERE card_payment_id = $1 AND status IN ('waiting', 'ready')`,
     [payment.id]
   );
-  lines.push({ account: "platform_revenue", amount_cents: await platformShareLeft(db, payment) });
+  // Income is a minus in the record.
+  lines.push({ account: "platform_revenue", amount_cents: -(await orderTotal(db, payment, "platform_revenue")) });
   const total = lines.reduce((sum, l) => sum + l.amount_cents, 0);
   if (total <= 0) return null;
   const id = await addRefund(db, { card_payment_id: payment.id, amount_cents: total, ...why });
@@ -274,17 +314,6 @@ export async function refundRest(
     lines: [...lines, { account: "refunds_payable", amount_cents: -total }],
   });
   return id;
-}
-
-/** What the platform still keeps of an order's payment. */
-async function platformShareLeft(db: Db, payment: { order_id: number; livemode: boolean }): Promise<number> {
-  const result = await db.query(
-    `SELECT COALESCE(-SUM(e.amount_cents), 0)::bigint AS cents
-     FROM ledger_entries e JOIN ledger_transactions t ON t.id = e.transaction_id
-     WHERE t.order_id = $1 AND t.livemode = $2 AND e.account = 'platform_revenue'`,
-    [payment.order_id, payment.livemode]
-  );
-  return Number(result.rows[0].cents);
 }
 
 export async function alertAdmins(orderId: number, title: string, body: string): Promise<void> {
