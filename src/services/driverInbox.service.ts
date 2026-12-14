@@ -4,6 +4,7 @@ import { getMdtmsSettings } from "./mdtmsSettings.service";
 import { createUserNotification, notifyUsers } from "./notification.service";
 import { OrderError, getOrderById, type OrderContext } from "./order.service";
 import { previewOrderZoneConnectionsForOrder } from "./orderZoneConnection.service";
+import { blockedPayees, isPayoutBlocked } from "./payoutAccount.service";
 import {
   RouteCostError,
   compareOrderRoutes,
@@ -769,6 +770,7 @@ export async function offerNextRoute(orderId: number, why: string): Promise<{ ro
     [orderId]
   );
   const triedIds = new Set(tried.rows.map((r) => Number(r.route_id)));
+  for (const id of await blockedPayees(routes.flatMap((r) => r.segments.map((s) => s.transporter_id)))) excluded.add(id);
   const candidates = routes
     .filter((r) => !triedIds.has(r.route_id))
     .filter((r) => r.segments.length > 0 && r.segments.every((s) => s.final_cost != null))
@@ -872,7 +874,7 @@ async function createExtensionRequest(
 ): Promise<number | null> {
   const owner = await zoneOwner(zoneId);
   const target = await zoneOwner(targetZoneId);
-  if (!owner || !target) return null;
+  if (!owner || !target || (await isPayoutBlocked(owner.owner))) return null;
   // The extending driver carries the package into the other zone and hands it over there.
   const handoff = await nearestCell(targetZoneId, zoneId);
   if (!handoff) return null;
@@ -995,6 +997,9 @@ export async function respondToExtension(
     const driver = await zoneOwner(Number(row.zone_id));
     await afterExtensionDeclined(extensionId, `${driver?.driver ?? "A driver"} declined to cover the gap.`);
   } else {
+    if (await isPayoutBlocked(driverId)) {
+      throw new InboxError("Register for payouts before you accept a delivery. Open Payouts in the menu.", 409);
+    }
     const fee = Number(input.extra_fee ?? 0);
     const minutes = Math.round(Number(input.extra_minutes ?? 0));
     if (!Number.isFinite(fee) || fee < 0) throw new InboxError("Enter the extra fee (0 or more)", 422);

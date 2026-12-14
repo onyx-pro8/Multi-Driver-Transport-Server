@@ -22,6 +22,7 @@ import {
   parseScheduleFromRow,
 } from "./zoneSchedule.service";
 import { getOrderById, OrderError, type OrderContext } from "./order.service";
+import { payoutBlockedSql } from "./payoutAccount.service";
 import { isPffPaymentMethod } from "../utils/paymentFlow";
 
 /**
@@ -444,8 +445,9 @@ function resolveScheduleAt(iso: string | null | undefined): Date {
 
 async function loadAllAvailableZoneMeta(): Promise<ZoneMeta[]> {
   // Note: `h3_cells` is intentionally NOT selected here — see ZoneMeta doc.
-  // A suspended driver cannot sign in to accept or carry work, so their zones
-  // are never part of a route, a gap or an extension request.
+  // A suspended driver cannot sign in to accept or carry work, and one who still
+  // has to register for payouts may not take any, so their zones are never part
+  // of a route, a gap or an extension request.
   const result = await pool.query(
     `SELECT z.id,
             z.zone_name,
@@ -469,7 +471,8 @@ async function loadAllAvailableZoneMeta(): Promise<ZoneMeta[]> {
      FROM driver_zones z
      JOIN users u ON u.id = z.owner_user_id
      WHERE z.available = TRUE
-       AND u.is_active`
+       AND u.is_active
+       AND NOT ${await payoutBlockedSql("z.owner_user_id")}`
   );
   return result.rows.map((row) => mapRowToZoneMeta(row));
 }
@@ -541,6 +544,7 @@ async function findCoveringZoneIdsSql(lat: number, lng: number): Promise<Set<num
      FROM driver_zones z
      WHERE z.available = TRUE
        AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = z.owner_user_id AND NOT u.is_active)
+       AND NOT ${await payoutBlockedSql("z.owner_user_id")}
        AND z.h3_cells ?| $1::text[]`,
     [candidates]
   );

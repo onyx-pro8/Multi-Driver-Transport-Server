@@ -14,6 +14,7 @@ import {
   type TimeSlot,
 } from "../models/mdtms.model";
 import { userHasRole } from "./participants.service";
+import { payoutBlockedSql } from "./payoutAccount.service";
 import { getSzpConfig } from "./szpAuth.service";
 
 /**
@@ -68,6 +69,32 @@ export interface ProductImage {
   url: string;
 }
 
+/** What a buyer can choose right now. */
+export interface ProductOffer {
+  delivery_options: DeliveryOption[];
+  payment_methods: PaymentType[];
+  /** The seller still has to register for payouts, so this is less than the listing says. */
+  limited: boolean;
+}
+
+/**
+ * A seller who has not registered for payouts sells for pick-up with cash
+ * only. The listing keeps its own choices; they come back by themselves once
+ * the seller is registered. Both lists are empty when nothing is left to choose.
+ */
+export function productOffer(delivery: DeliveryOption[], payments: PaymentType[], sellerBlocked: boolean): ProductOffer {
+  if (!sellerBlocked) return { delivery_options: delivery, payment_methods: payments, limited: false };
+  const possible = delivery.includes("pickup") && payments.includes("cash");
+  return {
+    delivery_options: possible ? ["pickup"] : [],
+    payment_methods: possible ? ["cash"] : [],
+    limited: true,
+  };
+}
+
+const NOTHING_TO_ORDER =
+  "Buyers cannot order this item yet. Register for payouts (Payouts in the menu), or turn on Pick-up and Cash for it.";
+
 export interface Product {
   id: number;
   seller_user_id: number;
@@ -90,6 +117,8 @@ export interface Product {
   pickup_lng: number | null;
   delivery_options: DeliveryOption[];
   payment_methods: PaymentType[];
+  /** What buyers can choose now; less than the two lists above while the seller is not registered for payouts. */
+  offer: ProductOffer;
   unit_length_in: number | null;
   unit_width_in: number | null;
   unit_height_in: number | null;
@@ -133,10 +162,11 @@ export interface Viewer {
   isAdmin: boolean;
 }
 
-const SELECT = `
+const selectProducts = async () => `
   SELECT p.*, u.full_name AS seller_name, u.company_name AS seller_company,
          (u.szp_subject_id IS NOT NULL) AS seller_on_szp,
-         (SELECT COUNT(*)::int FROM orders o WHERE o.product_id = p.id) AS order_count
+         (SELECT COUNT(*)::int FROM orders o WHERE o.product_id = p.id) AS order_count,
+         ${await payoutBlockedSql("p.seller_user_id")} AS seller_blocked
   FROM products p
   JOIN users u ON u.id = p.seller_user_id`;
 
@@ -259,6 +289,7 @@ function rowToProduct(row: Record<string, unknown>, images: ProductImage[]): Pro
   };
   return {
     ...base,
+    offer: productOffer(base.delivery_options, base.payment_methods, Boolean(row.seller_blocked)),
     status: String(row.status) as ProductStatus,
     published_at: iso(row.published_at),
     last_broadcast_at: iso(row.last_broadcast_at),
@@ -275,7 +306,7 @@ function rowToProduct(row: Record<string, unknown>, images: ProductImage[]): Pro
 }
 
 async function loadProducts(where: string, params: unknown[], order = "p.updated_at DESC"): Promise<Product[]> {
-  const result = await pool.query(`${SELECT} ${where} ORDER BY ${order}`, params);
+  const result = await pool.query(`${await selectProducts()} ${where} ORDER BY ${order}`, params);
   const images = await loadImages(result.rows.map((r) => Number(r.id)));
   return result.rows.map((row) => rowToProduct(row, images.get(Number(row.id)) ?? []));
 }
@@ -326,7 +357,7 @@ export async function getProductPreview(id: number): Promise<ProductPreview> {
     harvest_slot: product.harvest_slot,
     images: product.images,
     image_url: product.image_url,
-    available: product.status === "published" && product.stock_qty > 0,
+    available: product.status === "published" && product.stock_qty > 0 && product.offer.delivery_options.length > 0,
   };
 }
 
@@ -496,6 +527,7 @@ export async function setProductStatus(id: number, viewer: Viewer, action: Produ
     if (missing.length > 0) {
       throw new ProductError("Fill in every field before publishing", 422, { missing_fields: missing });
     }
+    if (product.offer.delivery_options.length === 0) throw new ProductError(NOTHING_TO_ORDER, 409);
     await pool.query(
       `UPDATE products
        SET status = CASE WHEN stock_qty > 0 THEN 'published' ELSE 'sold_out' END,
@@ -633,7 +665,7 @@ export function broadcastText(product: Product): string {
   const harvest = product.harvest_date
     ? `Harvest ${product.harvest_date}${product.harvest_slot !== "anytime" ? ` (${product.harvest_slot})` : ""}`
     : "";
-  const delivery = product.delivery_options.includes("mdtms") ? "Delivered by MDTMS drivers" : "Pick up from the seller";
+  const delivery = product.offer.delivery_options.includes("mdtms") ? "Delivered by MDTMS drivers" : "Pick up from the seller";
   const facts = [price, stock, harvest, delivery].filter(Boolean).join(" · ");
   return [product.description.trim(), facts].join("\n\n").slice(0, 2000);
 }
@@ -650,6 +682,7 @@ export async function broadcastProduct(id: number, viewer: Viewer, apiBaseUrl: s
   if (product.status !== "published") {
     throw new ProductError("Only a published listing with stock can be shared", 409);
   }
+  if (product.offer.delivery_options.length === 0) throw new ProductError(NOTHING_TO_ORDER, 409);
   if (product.last_broadcast_at) {
     const waitMs = Date.parse(product.last_broadcast_at) + BROADCAST_COOLDOWN_MINUTES * 60_000 - Date.now();
     if (waitMs > 0) {

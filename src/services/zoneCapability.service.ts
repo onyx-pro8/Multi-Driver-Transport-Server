@@ -7,6 +7,7 @@ import {
   type TimeSlot,
 } from "../models/mdtms.model";
 import { notifyUsers } from "./notification.service";
+import { payoutBlockedSql } from "./payoutAccount.service";
 import { searchApprovedStorages } from "./pitstop.service";
 
 /**
@@ -347,6 +348,7 @@ export async function resolveHandoverPitstops(zoneIds: number[]): Promise<(PitSt
      FROM driver_zones z
      LEFT JOIN pitstop_storages s ON s.id = z.pitstop_storage_id AND s.status = 'approved'
        AND EXISTS (SELECT 1 FROM users box_owner WHERE box_owner.id = s.owner_user_id AND box_owner.is_active)
+       AND NOT ${await payoutBlockedSql("s.owner_user_id")}
      WHERE z.id = ANY($1::int[])`,
     [zoneIds]
   );

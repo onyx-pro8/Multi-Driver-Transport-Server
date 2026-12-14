@@ -40,6 +40,7 @@ import {
 import { parsePaymentPackagesFromStorage } from "../models/paymentPackage.model";
 import { sizeInches } from "../utils/format";
 import { productImageUrl } from "./product.service";
+import { blockedPayees, isPayoutBlocked } from "./payoutAccount.service";
 
 function parseJsonIntArray(raw: unknown): number[] {
   if (raw == null) return [];
@@ -265,6 +266,14 @@ export async function selectRoute(
   }
 
   const costed = await calculateRouteCost(routeId, ctx);
+  const unregistered = await blockedPayees(costed.segments.map((s) => s.transporter_id));
+  if (unregistered.size > 0) {
+    const names = new Set(costed.segments.filter((s) => unregistered.has(s.transporter_id)).map((s) => s.transporter_name));
+    throw new RouteConfirmationError(
+      `${[...names].join(", ")} cannot take deliveries until they register for payouts. Choose another route, or search again.`,
+      409,
+    );
+  }
   // Draft: the seller picks a route once every driver on it has a price, so
   // the buyer's delivery fee is known before the drivers commit.
   if (order.product) {
@@ -505,6 +514,9 @@ export async function confirmSegment(
   );
   if (orderState.rows[0]?.tracking_status === "CANCELLED") {
     throw new RouteConfirmationError("This order was cancelled", 409);
+  }
+  if (await isPayoutBlocked(effectiveTransporterId)) {
+    throw new RouteConfirmationError("Register for payouts before you accept a delivery. Open Payouts in the menu.", 409);
   }
 
   await pool.query(

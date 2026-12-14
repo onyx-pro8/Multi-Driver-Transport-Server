@@ -38,6 +38,7 @@ function aggregatePffRouteSelectionStatus(
 }
 import type { UserRole } from "../models/userRole.model";
 import { notifyOrderParticipants, notifyUsers, orderLinkFor } from "./notification.service";
+import { isPayoutBlocked } from "./payoutAccount.service";
 import { sendSzpNotice } from "./szpNotice.service";
 import {
   CreateOrderRequest,
@@ -665,6 +666,9 @@ export async function createOrderByReceiver(
   if (!s.is_sender) {
     throw new OrderError("Selected user is not a sender", 400);
   }
+  if (await isPayoutBlocked(data.sender_user_id)) {
+    throw new OrderError("This seller cannot take MDTMS deliveries yet. Ask them to register for payouts, or choose another seller.", 409);
+  }
 
   const receiverRow = await pool.query(
     `SELECT full_name, phone, address FROM users WHERE id = $1`,
@@ -804,6 +808,17 @@ export async function createOrderByReceiver(
   return created;
 }
 
+/** A seller who still has to register for payouts can only take orders the buyer picks up. */
+export async function assertSellerMayDeliver(order: OrderResponse, ctx: OrderContext): Promise<void> {
+  if (order.shipping_method === "pickup" || !(await isPayoutBlocked(order.sender_user_id))) return;
+  throw new OrderError(
+    ctx.role === "admin"
+      ? "This seller has not registered for payouts, so they cannot take MDTMS deliveries yet."
+      : "Register for payouts before you accept MDTMS deliveries. Open Payouts in the menu.",
+    409
+  );
+}
+
 export async function connectOrderAsSender(
   orderId: number,
   ctx: OrderContext
@@ -820,6 +835,7 @@ export async function connectOrderAsSender(
   if (existing.tracking_status !== "AWAITING_CONNECT") {
     throw new OrderError("This order is already connected", 400);
   }
+  await assertSellerMayDeliver(existing, ctx);
 
   await pool.query(
     `UPDATE orders SET tracking_status = 'CONFIRMED', updated_at = NOW() WHERE id = $1`,

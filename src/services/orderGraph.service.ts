@@ -3,6 +3,7 @@ import { pool } from "../database";
 import type { AdjacentCellPair, ConnectionType } from "../models/zoneConnection.model";
 import type { OrderGraph, OrderGraphEdge, OrderGraphNode, OrderGraphZoneNode } from "../models/orderGraph.model";
 import { OrderError, getOrderById, type OrderContext } from "./order.service";
+import { payoutBlockedSql } from "./payoutAccount.service";
 import { recalculateAllZoneConnections } from "./zoneConnection.service";
 import { buildZoneScheduleFields, isZoneScheduleActive, parseScheduleFromRow } from "./zoneSchedule.service";
 
@@ -144,6 +145,7 @@ async function findCoveringZoneIds(lat: number | null, lng: number | null): Prom
     `SELECT z.id FROM driver_zones z
      WHERE z.available = TRUE
        AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = z.owner_user_id AND NOT u.is_active)
+       AND NOT ${await payoutBlockedSql("z.owner_user_id")}
        AND z.h3_cells ?| $1::text[]`,
     [candidates]
   );
@@ -165,6 +167,7 @@ async function loadZoneMeta(): Promise<ZoneMetaRow[]> {
      LEFT JOIN users u ON u.id = z.owner_user_id
      WHERE z.available = TRUE
        AND u.is_active IS NOT FALSE
+       AND NOT ${await payoutBlockedSql("z.owner_user_id")}
      ORDER BY z.id`
   );
   const now = new Date();

@@ -13,6 +13,7 @@ import { notifyOrderAudience, notifyUsers, orderLinkFor } from "./notification.s
 import {
   ORDER_H3_RESOLUTION,
   OrderError,
+  assertSellerMayDeliver,
   connectOrderAsSender,
   getOrderById,
   type OrderContext,
@@ -108,11 +109,23 @@ function checkOrderAgainstListing(product: Product, input: ProductOrderInput, to
   if (input.quantity > product.stock_qty) {
     throw new OrderError(`Only ${product.stock_qty} ${product.unit} left`, 409);
   }
-  if (!product.payment_methods.includes(input.payment_type)) {
-    throw new OrderError("The seller does not accept this payment type", 422);
+  const { offer } = product;
+  if (offer.delivery_options.length === 0) throw new OrderError("This item cannot be ordered right now", 409);
+  if (!offer.delivery_options.includes(input.shipment_method)) {
+    throw new OrderError(
+      product.delivery_options.includes(input.shipment_method)
+        ? "This seller only offers pick-up right now"
+        : "The seller does not offer this shipment method",
+      422
+    );
   }
-  if (!product.delivery_options.includes(input.shipment_method)) {
-    throw new OrderError("The seller does not offer this shipment method", 422);
+  if (!offer.payment_methods.includes(input.payment_type)) {
+    throw new OrderError(
+      product.payment_methods.includes(input.payment_type)
+        ? "This seller only takes cash right now"
+        : "The seller does not accept this payment type",
+      422
+    );
   }
   if (input.shipment_method === "pickup" && DRIVER_PAYMENT_TYPES.includes(input.payment_type)) {
     throw new OrderError("Pay to Forwarder and Cash on Delivery need MDTMS delivery", 422);
@@ -307,6 +320,7 @@ export async function acceptOrder(orderId: number, ctx: OrderContext): Promise<O
   if (ctx.role !== "admin" && !(ctx.role === "sender" && order.sender_user_id === ctx.userId)) {
     throw new OrderError("Only the seller can accept this order", 403);
   }
+  await assertSellerMayDeliver(order, ctx);
   await holdStockForOrder(orderId);
   try {
     // Routes are searched for the buyer's delivery day and slot.

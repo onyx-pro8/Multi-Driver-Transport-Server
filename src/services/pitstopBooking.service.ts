@@ -5,6 +5,7 @@ import { getMdtmsSettings } from "./mdtmsSettings.service";
 import { createUserNotification, listAdminUserIds, notifyOrderAudience, notifyUsers } from "./notification.service";
 import type { OrderContext } from "./order.service";
 import { planRoute, sendPitstopTransferMessage } from "./driverInbox.service";
+import { isPayoutBlocked } from "./payoutAccount.service";
 import { productImageUrl } from "./product.service";
 
 /**
@@ -264,6 +265,9 @@ export async function reservePitstopsForRoute(routeId: number): Promise<number> 
     const giver = legs[i];
     const taker = legs[i + 1];
     if (!giver.pitstop || giver.driver_id === taker.driver_id) continue;
+    const owner = await pool.query(`SELECT owner_user_id FROM pitstop_storages WHERE id = $1`, [giver.pitstop.id]);
+    // Not registered for payouts yet: the drivers meet at the hand-over point instead.
+    if (owner.rows[0] && (await isPayoutBlocked(Number(owner.rows[0].owner_user_id)))) continue;
     const handover = giver.segment_index;
     const inserted = await pool.query(
       `INSERT INTO pitstop_bookings
@@ -277,7 +281,6 @@ export async function reservePitstopsForRoute(routeId: number): Promise<number> 
     const id = Number(inserted.rows[0].id);
     booked += 1;
     await logEvent(id, "reserved", null, `Hand-over ${handover + 1}: ${giver.driver_name} to ${taker.driver_name}`);
-    const owner = await pool.query(`SELECT owner_user_id FROM pitstop_storages WHERE id = $1`, [giver.pitstop.id]);
     if (owner.rows[0]) {
       await createUserNotification({
         user_id: Number(owner.rows[0].owner_user_id),

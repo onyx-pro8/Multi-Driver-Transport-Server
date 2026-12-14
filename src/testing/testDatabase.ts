@@ -61,6 +61,8 @@ export async function openTestDatabase(): Promise<void> {
 export async function closeTestDatabase(): Promise<void> {
   if (!hasTestDatabase) return;
   const { pool } = await import("../database");
+  // Notices are sent without waiting for them; let the last ones finish.
+  await new Promise((resolve) => setTimeout(resolve, 300));
   await pool.end();
   await asAdmin(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
 }

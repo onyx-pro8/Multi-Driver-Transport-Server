@@ -9,6 +9,7 @@ import {
 import { getMdtmsSettings } from "./mdtmsSettings.service";
 import { listAdminUserIds, notifyUsers } from "./notification.service";
 import { userHasRole } from "./participants.service";
+import { payoutBlockedSql } from "./payoutAccount.service";
 
 /**
  * Pit-Stop storage boxes: where one driver leaves a package for the next.
@@ -435,6 +436,7 @@ export async function searchApprovedStorages(search: StorageSearch): Promise<Pit
   where.push(`(s.available_until IS NULL OR s.available_until >= CURRENT_DATE)`);
   // A suspended Pit-Stop owner cannot sign in to check a package in or release it.
   where.push(`u.is_active`);
+  where.push(`NOT ${await payoutBlockedSql("s.owner_user_id")}`);
   if (search.temperature) {
     values.push(search.temperature);
     where.push(`s.temperature = $${values.length}`);
