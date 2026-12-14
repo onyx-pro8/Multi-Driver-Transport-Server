@@ -22,8 +22,8 @@ test("money is written once, balances, and shows what each person is owed", { sk
   };
   assert.equal(await inTransaction((c) => postLedger(c, payment)), true);
   assert.equal(await inTransaction((c) => postLedger(c, payment)), false);
-  assert.deepEqual(await payeeBalances(pool, a, false), { pending_cents: 700, available_cents: 0, in_payout_cents: 0 });
-  assert.deepEqual(await payeeBalances(pool, a, true), { pending_cents: 0, available_cents: 0, in_payout_cents: 0 });
+  assert.deepEqual(await payeeBalances(pool, a, false), { pending_cents: 700, available_cents: 0, in_payout_cents: 0, returning_cents: 0 });
+  assert.deepEqual(await payeeBalances(pool, a, true), { pending_cents: 0, available_cents: 0, in_payout_cents: 0, returning_cents: 0 });
   const totals = await accountTotals(false);
   assert.equal(totals.stripe_balance, 1000);
   assert.equal(Object.values(totals).reduce((x, y) => x + y, 0), 0);

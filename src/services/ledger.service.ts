@@ -79,6 +79,7 @@ export interface PayeeBalances {
   pending_cents: number;
   available_cents: number;
   in_payout_cents: number;
+  returning_cents: number;
 }
 
 /** What MDTMS owes one person, from the record. */
@@ -86,12 +87,14 @@ export async function payeeBalances(db: Db, userId: number, livemode: boolean): 
   const result = await db.query(
     `SELECT e.account, -SUM(e.amount_cents)::bigint AS cents
      FROM ledger_entries e JOIN ledger_transactions t ON t.id = e.transaction_id
-     WHERE e.user_id = $1 AND t.livemode = $2 AND e.account IN ('payee_pending', 'payee_available', 'payee_in_payout')
+     WHERE e.user_id = $1 AND t.livemode = $2 AND e.account IN ('payee_pending', 'payee_available', 'payee_in_payout', 'payee_returning')
      GROUP BY e.account`,
     [userId, livemode]
   );
   const of = (account: LedgerAccount) => Number(result.rows.find((r) => r.account === account)?.cents ?? 0);
-  return { pending_cents: of("payee_pending"), available_cents: of("payee_available"), in_payout_cents: of("payee_in_payout") };
+  return {
+    pending_cents: of("payee_pending"), available_cents: of("payee_available"), in_payout_cents: of("payee_in_payout"), returning_cents: of("payee_returning"),
+  };
 }
 
 /** The total of one account for one order. Signs as stored. */

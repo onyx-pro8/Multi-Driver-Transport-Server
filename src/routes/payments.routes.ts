@@ -10,6 +10,7 @@ import { decideMoney, getOrderMoney, letThemKeep } from "../services/moneyDecisi
 import { BUYER_PROBLEMS, addAdminHold, liftHold, reportBuyerProblem, type BuyerProblem } from "../services/orderHold.service";
 import { changePaymentType, getOrderPayment, setPaymentStatus } from "../services/payment.service";
 import { cardPaymentsOn, getPaymentSettings } from "../services/paymentSettings.service";
+import { getPaymentsOverview } from "../services/paymentsOverview.service";
 import { getStripeGateway } from "../services/stripeGateway.service";
 import { sendPaymentError } from "./payouts.routes";
 
@@ -148,6 +149,15 @@ paymentsRouter.post("/orders/:id/problem", async (req: AuthenticatedRequest, res
   try {
     await reportBuyerProblem(id, req.userId!, parsed.data.problem, parsed.data.note);
     res.json(await getOrderPayment(id, ctx(req)));
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+/** For the System Admin: whose money Stripe holds, what MDTMS earned, and what needs a look. */
+paymentsRouter.get("/overview", requireAdmin, async (_req: AuthenticatedRequest, res: Response) => {
+  try {
+    res.json(await getPaymentsOverview());
   } catch (err) {
     fail(res, err);
   }

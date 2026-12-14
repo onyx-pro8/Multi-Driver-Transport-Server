@@ -10,10 +10,11 @@ import {
   setPayoutExempt,
   startPayoutRegistration,
 } from "../services/payoutAccount.service";
+import { buildStatement, getPersonMoney } from "../services/personMoney.service";
 import { StripeCallError } from "../services/stripeGateway.service";
 import { sendWithdrawCode } from "../services/withdrawCheck.service";
 
-/** Registration for payouts and withdrawals, for the person themselves; the list of people for the admin. */
+/** Registration for payouts, earnings and withdrawals, for the person themselves; the list of people for the admin. */
 export const payoutsRouter = Router();
 payoutsRouter.use(requireAuth);
 
@@ -62,6 +63,32 @@ payoutsRouter.post("/dashboard", async (req: AuthenticatedRequest, res: Response
     res.json(await openPayoutDashboard(req.userId!));
   } catch (err) {
     sendPaymentError(res, err, "Could not open Stripe");
+  }
+});
+
+/** What the person earned on each job, where that money is, and their payouts. */
+payoutsRouter.get("/money", async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    res.json(await getPersonMoney(req.userId!));
+  } catch (err) {
+    sendPaymentError(res, err, "Could not load your money");
+  }
+});
+
+const statementSchema = z
+  .object({ from: z.string().date(), to: z.string().date() })
+  .refine((range) => range.from <= range.to, { message: "The first day comes after the last one" });
+
+/** The same as a file for spreadsheets, for the days the person picks. */
+payoutsRouter.get("/statement", async (req: AuthenticatedRequest, res: Response) => {
+  const parsed = statementSchema.safeParse(req.query);
+  if (!parsed.success) return res.status(400).json({ error: "Choose the first and the last day" });
+  try {
+    const { from, to } = parsed.data;
+    const file = await buildStatement(req.userId!, { from, to });
+    res.attachment(`mdtms-statement-${from}-to-${to}.csv`).type("text/csv; charset=utf-8").send(file);
+  } catch (err) {
+    sendPaymentError(res, err, "Could not make the statement");
   }
 });
 

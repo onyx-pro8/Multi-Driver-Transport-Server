@@ -12,7 +12,7 @@ import { getStripeGateway, requireStripe, type StripeEventInfo } from "./stripeG
  * at: the current state is always read from Stripe itself.
  */
 
-const MAX_ATTEMPTS = 12;
+export const MAX_ATTEMPTS = 12;
 
 /** Saves a message whose signature is right. Returns null when it needs no work. */
 export async function receiveStripeEvent(rawBody: Buffer, signature: string): Promise<string | null> {

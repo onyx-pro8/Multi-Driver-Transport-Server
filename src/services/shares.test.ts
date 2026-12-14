@@ -90,7 +90,7 @@ test("handed over directly: each driver is paid on their own, the seller later, 
   await sweepShares();
   assert.deepEqual(await states(id), ["waiting", "released", "waiting", "cancelled"]);
   const net = leg1.amount_cents;
-  assert.deepEqual(await payeeBalances(pool, m.drivers[0], false), { pending_cents: 0, available_cents: net, in_payout_cents: 0 });
+  assert.deepEqual(await payeeBalances(pool, m.drivers[0], false), { pending_cents: 0, available_cents: net, in_payout_cents: 0, returning_cents: 0 });
   assert.equal((await accountOf(m.drivers[0])).pending, net);
   assert.ok((await noticesOf(m.drivers[0])).some((t) => new RegExp(`^CA\\$.* from order #${id} is available$`).test(t)));
 
