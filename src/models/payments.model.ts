@@ -45,6 +45,8 @@ export interface PaymentSettings {
   payout_weekday: Weekday;
   /** Smallest payout, in dollars. */
   minimum_payout: number;
+  /** What new listings and driver zones are priced in. */
+  default_currency: "USD" | "CAD";
 }
 
 export const PAYMENT_SETTINGS_DEFAULTS: PaymentSettings = {
@@ -60,6 +62,7 @@ export const PAYMENT_SETTINGS_DEFAULTS: PaymentSettings = {
   weekly_payouts: true,
   payout_weekday: "friday",
   minimum_payout: 10,
+  default_currency: "USD",
 };
 
 /** Dollars (as stored on orders and segments) to whole cents, without float drift. */

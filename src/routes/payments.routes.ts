@@ -7,7 +7,7 @@ import { checkOrderPayment, startCardPayment } from "../services/cardPayment.ser
 import { closeWithDeliveryCode, renewDeliveryCode } from "../services/deliveryCode.service";
 import { getEarnings } from "../services/earnings.service";
 import { changePaymentType, getOrderPayment, setPaymentStatus } from "../services/payment.service";
-import { cardPaymentsOn } from "../services/paymentSettings.service";
+import { cardPaymentsOn, getPaymentSettings } from "../services/paymentSettings.service";
 import { getStripeGateway } from "../services/stripeGateway.service";
 import { sendPaymentError } from "./payouts.routes";
 
@@ -26,10 +26,15 @@ function ctx(req: AuthenticatedRequest) {
   return { userId: req.userId!, role: req.userRole ?? "sender" };
 }
 
-/** Whether buyers can pay by card inside MDTMS, for the listing and checkout pages. */
+/** Whether buyers can pay by card inside MDTMS, and the currency new prices start in. */
 paymentsRouter.get("/options", async (_req: AuthenticatedRequest, res: Response) => {
   try {
-    res.json({ card_payments: await cardPaymentsOn(), currency: PAYMENT_CURRENCY, mode: getStripeGateway()?.mode ?? null });
+    res.json({
+      card_payments: await cardPaymentsOn(),
+      currency: PAYMENT_CURRENCY,
+      mode: getStripeGateway()?.mode ?? null,
+      default_currency: (await getPaymentSettings()).default_currency,
+    });
   } catch (err) {
     fail(res, err);
   }

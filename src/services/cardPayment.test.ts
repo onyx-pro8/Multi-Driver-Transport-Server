@@ -14,7 +14,8 @@ import { getOrderById } from "./order.service";
 import { updateOrderStatus } from "./order_status.service";
 import { changePaymentType, getOrderPayment, setPaymentStatus } from "./payment.service";
 import { updatePaymentSettings } from "./paymentSettings.service";
-import { getProductById } from "./product.service";
+import { currencyOverview, switchToCanadianDollars } from "./platformCurrency.service";
+import { createProduct, getProductById } from "./product.service";
 import { acceptOrder, cancelOrder, markCollected } from "./productOrder.service";
 import { sweepRefunds } from "./refund.service";
 import { applyManualSegmentCost } from "./routeCost.service";
@@ -375,4 +376,24 @@ test("a driver's price in another currency cannot be paid by card", { skip: need
   await acceptOrder(id, sellerOf(m));
   const route = await findRoute(m, id);
   await assert.rejects(selectRoute(id, route.route_id, m.seller, sellerOf(m)), refused(/Eve Driver's price is in USD/, 409));
+});
+
+test("the System Admin switches every price from US to Canadian dollars", { skip: needsDatabase }, async () => {
+  const before = await openMarket({ currency: "USD" });
+  const listing = await addListing(before, { currency: "USD" });
+  const euros = await addListing(before, { currency: "EUR" });
+  const placed = await placeOrder(before, listing, { how: "pickup", pay: "cash" });
+  const { to_switch } = await currencyOverview();
+  assert.ok(to_switch.listings >= 1 && to_switch.zones >= 2);
+
+  const after = await switchToCanadianDollars(before.admin);
+  assert.deepEqual([after.default_currency, after.to_switch], ["CAD", { listings: 0, zones: 0 }]);
+  const now = (await getProductById(listing))!;
+  assert.deepEqual([now.currency, now.price], ["CAD", 40]);
+  assert.equal((await getProductById(euros))!.currency, "EUR", "other currencies are left alone");
+  assert.equal((await order(placed.id)).product!.currency, "USD", "a placed order keeps its currency");
+  const draft = await createProduct(before.seller, { name: "Pears" });
+  assert.equal(draft.currency, "CAD", "new listings start in Canadian dollars");
+  const log = await pool.query(`SELECT summary FROM admin_audit_log WHERE action = 'payments.currency' ORDER BY id DESC LIMIT 1`);
+  assert.match(log.rows[0].summary, /Switched prices from USD to CAD/);
 });

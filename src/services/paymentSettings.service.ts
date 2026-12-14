@@ -52,6 +52,7 @@ function merge(raw: unknown): PaymentSettings {
     weekly_payouts: r.weekly_payouts !== false,
     payout_weekday: WEEKDAYS.includes(r.payout_weekday as Weekday) ? (r.payout_weekday as Weekday) : d.payout_weekday,
     minimum_payout: numberIn(r.minimum_payout, d.minimum_payout, 1, 1000),
+    default_currency: r.default_currency === "CAD" ? "CAD" : "USD",
   };
 }
 

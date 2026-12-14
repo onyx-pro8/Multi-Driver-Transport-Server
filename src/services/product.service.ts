@@ -15,7 +15,7 @@ import {
 } from "../models/mdtms.model";
 import { userHasRole } from "./participants.service";
 import { PAYMENT_CURRENCY } from "../models/payments.model";
-import { cardPaymentsOn } from "./paymentSettings.service";
+import { cardPaymentsOn, getPaymentSettings } from "./paymentSettings.service";
 import { payoutActiveSql, payoutBlockedSql } from "./payoutAccount.service";
 import { getSzpConfig } from "./szpAuth.service";
 
@@ -472,9 +472,10 @@ export async function createProduct(sellerId: number, input: ProductInput): Prom
     throw new ProductError("Add the Seller role to your account to post items", 403);
   }
   checkPaymentsFitDelivery(input.delivery_options ?? ["mdtms"], input.payment_methods ?? ["cod"]);
-  const keys = COLUMNS.filter((k) => input[k] !== undefined);
+  const product: ProductInput = { ...input, currency: input.currency ?? (await getPaymentSettings()).default_currency };
+  const keys = COLUMNS.filter((k) => product[k] !== undefined);
   const cols = ["seller_user_id", ...keys];
-  const values = [sellerId, ...keys.map((k) => columnValue(k, input[k]))];
+  const values = [sellerId, ...keys.map((k) => columnValue(k, product[k]))];
   const placeholders = cols.map((c, i) =>
     c === "delivery_options" || c === "payment_methods" ? `$${i + 1}::jsonb` : `$${i + 1}`
   );

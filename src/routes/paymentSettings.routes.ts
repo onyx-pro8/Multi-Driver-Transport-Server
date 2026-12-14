@@ -3,6 +3,7 @@ import { z } from "zod";
 import { AuthenticatedRequest, requireAdmin, requireAuth } from "../dependencies/auth.middleware";
 import { WEEKDAYS, type PaymentSettings } from "../models/payments.model";
 import { logAdminAction } from "../services/adminAudit.service";
+import { currencyOverview, switchToCanadianDollars } from "../services/platformCurrency.service";
 import {
   PaymentSettingsError,
   checkStripeConnection,
@@ -10,7 +11,7 @@ import {
   updatePaymentSettings,
 } from "../services/paymentSettings.service";
 
-const LABELS: Record<Exclude<keyof PaymentSettings, "payouts_required_since">, string> = {
+const LABELS: Record<Exclude<keyof PaymentSettings, "payouts_required_since" | "default_currency">, string> = {
   payouts_required: "payout registration",
   grace_days: "days to register",
   card_payments: "card payments",
@@ -43,6 +44,25 @@ paymentSettingsRouter.get("/connection", async (_req: AuthenticatedRequest, res:
   } catch (err) {
     console.error("[payments] connection check failed:", err);
     res.status(500).json({ error: "Could not check the Stripe connection" });
+  }
+});
+
+paymentSettingsRouter.get("/currency", async (_req: AuthenticatedRequest, res: Response) => {
+  try {
+    res.json(await currencyOverview());
+  } catch (err) {
+    console.error("[payments] currency overview failed:", err);
+    res.status(500).json({ error: "Could not count the prices" });
+  }
+});
+
+/** Every price in US dollars becomes Canadian dollars, with the same number. */
+paymentSettingsRouter.post("/currency", async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    res.json(await switchToCanadianDollars(req.userId!));
+  } catch (err) {
+    console.error("[payments] currency switch failed:", err);
+    res.status(500).json({ error: "Could not switch the prices" });
   }
 });
 
