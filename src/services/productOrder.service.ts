@@ -9,7 +9,7 @@ import {
   type OrderPackageEntry,
   type PackageType,
 } from "../models/package.model";
-import { notifyOrderAudience, notifyUsers } from "./notification.service";
+import { notifyOrderAudience, notifyUsers, orderLinkFor } from "./notification.service";
 import {
   ORDER_H3_RESOLUTION,
   OrderError,
@@ -19,6 +19,7 @@ import {
 } from "./order.service";
 import { ProductError, getProductById, holdStock, releaseStock, type Product } from "./product.service";
 import { applyDeliverySchedule } from "./sellerOrder.service";
+import { sendSzpNotice } from "./szpNotice.service";
 import { quantityText } from "../utils/format";
 
 /**
@@ -244,14 +245,21 @@ export async function createOrderFromProduct(buyerId: number, input: ProductOrde
   ]);
   await ensureBuyerRole(buyerId);
 
+  const sellerText = `${String(b.full_name ?? "A buyer")} ordered ${quantityText(input.quantity, product.unit)} of ${product.name} for ${input.delivery_date}.`;
   await notifyUsers({
     user_ids: [product.seller_user_id],
     order_id: orderId,
     type: "order_request",
     title: "New order",
-    body: `${String(b.full_name ?? "A buyer")} ordered ${quantityText(input.quantity, product.unit)} of ${product.name} for ${input.delivery_date}.`,
-    link: `/orders/${orderId}`,
+    body: sellerText,
+    link: orderLinkFor("seller", orderId),
   }).catch((err) => console.error("[notifications] product order failed:", err));
+  void sendSzpNotice({
+    user_id: product.seller_user_id,
+    title: `New order #${orderId}`,
+    body: sellerText,
+    path: orderLinkFor("seller", orderId),
+  });
 
   const created = await getOrderById(orderId, { userId: buyerId, role: "receiver" });
   if (!created) throw new OrderError("Failed to load the new order", 500);
@@ -393,17 +401,26 @@ export async function cancelOrder(orderId: number, ctx: OrderContext, reason: st
     [orderId]
   );
   const who = isBuyer ? "The buyer" : isSeller ? "The seller" : "The System Admin";
+  const cancelText = `${who} cancelled order #${orderId}${reason.trim() ? `: ${reason.trim()}` : "."}`;
   await notifyOrderAudience({
     order_id: orderId,
     type: "order_request",
     title: `Order #${orderId} cancelled`,
-    body: `${who} cancelled order #${orderId}${reason.trim() ? `: ${reason.trim()}` : "."}`,
+    body: cancelText,
     seller_id: order.sender_user_id,
     buyer_id: order.receiver_user_id,
     driver_ids: drivers.rows.map((r) => Number(r.transporter_id)),
     include_admins: isAdmin,
     exclude_user_id: ctx.userId,
   }).catch((err) => console.error("[notifications] cancel failed:", err));
+  if (isBuyer && order.sender_user_id) {
+    void sendSzpNotice({
+      user_id: order.sender_user_id,
+      title: `Order #${orderId} cancelled`,
+      body: cancelText,
+      path: orderLinkFor("seller", orderId),
+    });
+  }
 
   const refreshed = await getOrderById(orderId, ctx);
   if (!refreshed) throw new OrderError("Failed to load order", 500);

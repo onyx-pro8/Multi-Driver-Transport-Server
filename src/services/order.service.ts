@@ -37,7 +37,8 @@ function aggregatePffRouteSelectionStatus(
   return "pending";
 }
 import type { UserRole } from "../models/userRole.model";
-import { notifyOrderParticipants, notifyUsers } from "./notification.service";
+import { notifyOrderParticipants, notifyUsers, orderLinkFor } from "./notification.service";
+import { sendSzpNotice } from "./szpNotice.service";
 import {
   CreateOrderRequest,
   CreateReceiverOrderRequest,
@@ -782,14 +783,23 @@ export async function createOrderByReceiver(
   const created = await getOrderById(orderId, ctx);
   if (!created) throw new OrderError("Failed to load freshly created order", 500);
 
+  const sellerText = `${String(r.full_name ?? "A receiver")} submitted a shipment request to ${deliveryAddress}. Connect to build routes.`;
   void notifyUsers({
     user_ids: [data.sender_user_id],
     order_id: orderId,
     type: "order_request",
     title: "New shipment request",
-    body: `${String(r.full_name ?? "A receiver")} submitted a shipment request to ${deliveryAddress}. Connect to build routes.`,
+    body: sellerText,
     exclude_user_id: ctx.userId,
   }).catch((err) => console.error("[notifications] order_request failed:", err));
+  if (data.sender_user_id !== ctx.userId) {
+    void sendSzpNotice({
+      user_id: data.sender_user_id,
+      title: `New shipment request #${orderId}`,
+      body: sellerText,
+      path: orderLinkFor("seller", orderId),
+    });
+  }
 
   return created;
 }
