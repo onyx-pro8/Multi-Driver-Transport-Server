@@ -96,6 +96,15 @@ test("who pays what the buyer gets back", { skip: needsDatabase }, async () => {
   assert.match(log.rows[0].summary, /CA\$32\.50 back to the buyer\. Half of the apples were brown/);
 });
 
+test("the share of somebody who is not registered waits, and the admin sees why", { skip: needsDatabase }, async () => {
+  const id = await delivered(stripe, m);
+  await pool.query(`UPDATE payout_accounts SET status = 'restricted' WHERE user_id = $1`, [m.drivers[0]]);
+  assert.deepEqual((await look(id)).shares.map((s) => s.payee.registered), [true, false, true, true]);
+  await waitOver(id);
+  await sweepShares();
+  assert.deepEqual(await statuses(id), ["released", "ready", "released", "closed"]);
+});
+
 test("a whole share can go back to the buyer", { skip: needsDatabase }, async () => {
   const id = await delivered(stripe, m);
   const [goods] = await ids(id);

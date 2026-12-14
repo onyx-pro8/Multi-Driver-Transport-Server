@@ -6,6 +6,7 @@ import { disputeReasonText } from "./dispute.service";
 import { inTransaction, orderTotal, payeeBalances, postLedger, type LedgerAccount, type LedgerLine } from "./ledger.service";
 import { notifyUsers } from "./notification.service";
 import { listHolds, tellLifted, type OrderHold } from "./orderHold.service";
+import { activePayees } from "./payoutAccount.service";
 import { addRefund, alertAdmins, countsSql, listRefunds, sendRefund, tellBuyer, updateOrderAfterRefund, type RefundView } from "./refund.service";
 import { StripeCallError, getStripeGateway, isLiveMode, requireStripe, type StripeMode } from "./stripeGateway.service";
 
@@ -37,7 +38,8 @@ export interface ShareMoney {
   id: number;
   kind: "goods" | "transport" | "storage";
   label: string;
-  payee: { id: number; name: string };
+  /** `registered`: Stripe can send them money. Otherwise their share waits. */
+  payee: { id: number; name: string; registered: boolean };
   /** What the buyer paid for it, and what of that they got back. */
   paid: number;
   given_back: number;
@@ -210,7 +212,7 @@ export async function getOrderMoney(orderId: number): Promise<OrderMoney | null>
   const money = await loadMoney(pool, orderId, false);
   if (!money) return null;
   const { payment } = money;
-  const [taken, refunds, disputes, holds] = await Promise.all([
+  const [taken, refunds, disputes, holds, registered] = await Promise.all([
     pool.query(
       `SELECT d.*, a.label, COALESCE(NULLIF(u.company_name, ''), u.full_name) AS person
        FROM deductions d LEFT JOIN earning_allocations a ON a.id = d.allocation_id LEFT JOIN users u ON u.id = a.payee_user_id
@@ -220,6 +222,7 @@ export async function getOrderMoney(orderId: number): Promise<OrderMoney | null>
     listRefunds(orderId),
     pool.query(`SELECT * FROM payment_disputes WHERE card_payment_id = $1 ORDER BY id`, [payment.id]),
     listHolds(orderId),
+    activePayees(money.shares.map((s) => s.user_id)),
   ]);
   const undecided = money.cancelled && !payment.decided && money.target === "buyer";
   // Two shares of one person can only be taken back from the same money once.
@@ -233,7 +236,7 @@ export async function getOrderMoney(orderId: number): Promise<OrderMoney | null>
       balances.set(s.user_id, available - back);
     }
     shares.push({
-      id: s.id, kind: s.kind, label: s.label, payee: { id: s.user_id, name: s.person },
+      id: s.id, kind: s.kind, label: s.label, payee: { id: s.user_id, name: s.person, registered: registered.has(s.user_id) },
       paid: fromCents(s.amount), given_back: fromCents(s.amount - s.most), left: fromCents(s.left), most: fromCents(s.most),
       status: s.status === "waiting" ? "working" : s.status === "cancelled" ? "closed" : s.status,
       release_at: s.status === "ready" && s.eligible_at ? s.eligible_at.toISOString() : null,
