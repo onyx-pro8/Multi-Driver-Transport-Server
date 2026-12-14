@@ -1,0 +1,93 @@
+import { Response, Router } from "express";
+import { z } from "zod";
+import { AuthenticatedRequest, requireAdmin, requireAuth } from "../dependencies/auth.middleware";
+import { WEEKDAYS, type PaymentSettings } from "../models/payments.model";
+import { logAdminAction } from "../services/adminAudit.service";
+import {
+  PaymentSettingsError,
+  checkStripeConnection,
+  getPaymentSettings,
+  updatePaymentSettings,
+} from "../services/paymentSettings.service";
+
+const LABELS: Record<Exclude<keyof PaymentSettings, "payouts_required_since">, string> = {
+  payouts_required: "payout registration",
+  grace_days: "days to register",
+  card_payments: "card payments",
+  platform_fee_fixed: "platform fee (amount)",
+  platform_fee_percent: "platform fee (percent)",
+  seller_hold_hours: "seller release time",
+  service_hold_hours: "driver and Pit-Stop release time",
+  storage_limit_hours: "storage limit",
+  weekly_payouts: "weekly payouts",
+  payout_weekday: "payout day",
+  minimum_payout: "smallest payout",
+};
+
+/** The admin's payment and payout rules. */
+export const paymentSettingsRouter = Router();
+paymentSettingsRouter.use(requireAuth, requireAdmin);
+
+paymentSettingsRouter.get("/", async (_req: AuthenticatedRequest, res: Response) => {
+  try {
+    res.json(await getPaymentSettings({ fresh: true }));
+  } catch (err) {
+    console.error("[payments] settings not loaded:", err);
+    res.status(500).json({ error: "Could not load the payment settings" });
+  }
+});
+
+paymentSettingsRouter.get("/connection", async (_req: AuthenticatedRequest, res: Response) => {
+  try {
+    res.json(await checkStripeConnection());
+  } catch (err) {
+    console.error("[payments] connection check failed:", err);
+    res.status(500).json({ error: "Could not check the Stripe connection" });
+  }
+});
+
+const patchSchema = z
+  .object({
+    payouts_required: z.boolean(),
+    grace_days: z.number().int().min(0).max(90),
+    card_payments: z.boolean(),
+    platform_fee_fixed: z.number().min(0).max(1000).nullable(),
+    platform_fee_percent: z.number().min(0).max(50).nullable(),
+    seller_hold_hours: z.number().int().min(0).max(720),
+    service_hold_hours: z.number().int().min(0).max(720),
+    storage_limit_hours: z.number().int().min(1).max(168),
+    weekly_payouts: z.boolean(),
+    payout_weekday: z.enum(WEEKDAYS),
+    minimum_payout: z.number().min(1).max(1000),
+  })
+  .partial()
+  .strict();
+
+paymentSettingsRouter.patch("/", async (req: AuthenticatedRequest, res: Response) => {
+  const parsed = patchSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    return res.status(400).json({ error: "Validation failed", details: parsed.error.flatten().fieldErrors });
+  }
+  try {
+    const before = await getPaymentSettings({ fresh: true });
+    const after = await updatePaymentSettings(parsed.data);
+    const changed = (Object.keys(LABELS) as (keyof typeof LABELS)[]).filter((key) => before[key] !== after[key]);
+    if (changed.length > 0) {
+      await logAdminAction({
+        adminId: req.userId!,
+        targetType: "settings",
+        targetId: null,
+        action: "payments.settings",
+        summary: `Changed ${changed
+          .map((key) => `${LABELS[key]}${typeof after[key] === "boolean" ? (after[key] ? " (on)" : " (off)") : ""}`)
+          .join(", ")}`,
+        details: Object.fromEntries(changed.map((key) => [key, { from: before[key], to: after[key] }])),
+      });
+    }
+    res.json(after);
+  } catch (err) {
+    if (err instanceof PaymentSettingsError) return res.status(err.status).json({ error: err.message });
+    console.error("[payments] settings not saved:", err);
+    res.status(500).json({ error: "Could not save the payment settings" });
+  }
+});

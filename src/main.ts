@@ -32,7 +32,11 @@ import { pitstopBookingsRouter } from "./routes/pitstopBookings.routes";
 import { paymentsRouter } from "./routes/payments.routes";
 import { adminRouter } from "./routes/admin.routes";
 import { ratingsRouter } from "./routes/ratings.routes";
+import { payoutsRouter } from "./routes/payouts.routes";
+import { paymentSettingsRouter } from "./routes/paymentSettings.routes";
+import { stripeWebhookRouter } from "./routes/stripeWebhook.routes";
 import { startDriverRequestSweeper } from "./services/driverInbox.service";
+import { startPaymentsSweeper } from "./services/paymentsSweeper.service";
 
 dotenv.config();
 
@@ -64,6 +68,8 @@ const corsOptions: cors.CorsOptions = {
 
 app.use(cors(corsOptions));
 app.options("*", cors(corsOptions));
+// Before the JSON reader: Stripe signs the exact bytes it sends.
+app.use("/api/stripe", stripeWebhookRouter);
 app.use(express.json({ limit: "5mb" }));
 
 app.get("/api/health", (_req, res) => {
@@ -121,6 +127,8 @@ app.use("/api/products", productsRouter);
 app.use("/api/driver-inbox", driverInboxRouter);
 app.use("/api/pitstop-bookings", pitstopBookingsRouter);
 app.use("/api/payments", paymentsRouter);
+app.use("/api/payouts", payoutsRouter);
+app.use("/api/payment-settings", paymentSettingsRouter);
 app.use("/api/admin", adminRouter);
 app.use("/api/ratings", ratingsRouter);
 
@@ -166,8 +174,12 @@ async function bootstrap() {
   app.listen(PORT, () => {
     console.log(`API ready on port ${PORT}`);
   });
-  // Expired driver requests, next-route offers and hand-off reminders.
-  if (process.env.MDTMS_DISABLE_SWEEPER !== "1") startDriverRequestSweeper();
+  if (process.env.MDTMS_DISABLE_SWEEPER !== "1") {
+    // Expired driver requests, next-route offers and hand-off reminders.
+    startDriverRequestSweeper();
+    // Messages from Stripe, registration notices and payouts. Idle while payments are off.
+    startPaymentsSweeper();
+  }
 }
 
 bootstrap().catch((err) => {

@@ -2,6 +2,7 @@ import { Pool, PoolClient, PoolConfig } from "pg";
 import dotenv from "dotenv";
 import { CURRENCIES } from "./models/currency.model";
 import { ensureMdtmsSchema } from "./mdtmsSchema";
+import { ensurePaymentsSchema } from "./paymentsSchema";
 
 dotenv.config();
 
@@ -892,6 +893,7 @@ export async function ensureSchema(): Promise<void> {
     );
 
     await ensureMdtmsSchema(client);
+    await ensurePaymentsSchema(client);
 
     console.log("[db] schema ready");
   } finally {
