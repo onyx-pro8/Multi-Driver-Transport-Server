@@ -11,7 +11,7 @@ import { getCardPaymentView } from "./cardPayment.service";
 import { sweepDisputes } from "./dispute.service";
 import { payeeBalances } from "./ledger.service";
 import { decideMoney, getOrderMoney, letThemKeep, paidOtherwise, sweepDeductions, type OrderMoney } from "./moneyDecision.service";
-import { reportBuyerProblem } from "./orderHold.service";
+import { liftHold, reportBuyerProblem } from "./orderHold.service";
 import { runWeeklyPayouts, withdraw } from "./payout.service";
 import { hashPassword } from "./password.service";
 import { cancelOrder } from "./productOrder.service";
@@ -205,6 +205,8 @@ test("cancelled after the goods had left: the admin decides who is still paid", 
   // Earned so far: the first driver's leg. The storage was not needed and goes back by itself.
   assert.deepEqual(before.shares.map((s) => [s.status, s.suggested]), [["working", 80], ["ready", 0], ["working", 14], ["closed", 0]]);
   assert.equal(before.platform.suggested, before.platform.fee);
+  // The unused storage goes back together with what is decided.
+  assert.deepEqual([before.shares[3].given_back, before.unused], [18, 18]);
   const form: [number | null, number][] = [...before.shares.map((s) => [s.id, s.suggested] as [number, number]), [null, before.platform.suggested]];
   await decide(id, form, "The goods were spoiled on the way", false);
   assert.deepEqual(await refundsOf(id), [["decision", 14120 - 1800, "done"]]);
@@ -250,6 +252,7 @@ test("the bank decides for MDTMS: the money waited and goes on", { skip: needsDa
   const open = await look(id);
   assert.deepEqual([open.shares.map((s) => s.status), open.disputes[0].outcome, open.disputes[0].amount], [["ready", "ready", "ready", "closed"], null, 141.2]);
   await assert.rejects(decide(id, [[goods, 10]]), /bank is looking into this payment/);
+  await assert.rejects(liftHold(open.holds[0].id, m.admin, "I believe the buyer"), /bank has not answered yet/);
   assert.match((await getCardPaymentView(id, "buyer"))!.report_blocked!, /Your bank is looking/);
   assert.deepEqual(await refundsOf(await delivered(stripe, m)), [["storage", 1800, "done"]], "other orders go on as usual");
   const books = await orderBooks(id);

@@ -92,6 +92,8 @@ export interface OrderMoney {
   /** Where money goes that the admin takes now: back to the buyer, or to cover what MDTMS lost. */
   target: "buyer" | "loss";
   limit: number;
+  /** Storage nobody used. The buyer gets it back with the decision, on top of what the admin takes. */
+  unused: number;
   /** Why nothing can be decided now. */
   blocked: string | null;
   /** The money waits for a decision because of this. */
@@ -253,6 +255,7 @@ export async function getOrderMoney(orderId: number): Promise<OrderMoney | null>
     shares,
     target: money.target,
     limit: fromCents(money.limit),
+    unused: fromCents(money.target === "buyer" ? money.unused : 0),
     blocked: money.blocked,
     waiting_for: !open ? null : money.cancelled && !payment.decided ? "cancelled" : !held ? null : money.dispute === "lost" ? "dispute" : "hold",
     taken: taken.rows.map((r) => ({

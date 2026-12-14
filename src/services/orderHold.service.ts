@@ -173,11 +173,15 @@ export async function liftHold(holdId: number, adminId: number, note: string): P
   const result = await pool.query(
     `UPDATE order_holds h SET lifted_at = NOW(), lifted_by = $2, lift_note = $3
      FROM orders o WHERE o.id = h.order_id AND h.id = $1 AND h.lifted_at IS NULL
+       AND NOT EXISTS (SELECT 1 FROM payment_disputes d WHERE h.kind = 'dispute' AND d.stripe_dispute_id = h.reference AND d.outcome IS NULL)
      RETURNING h.order_id, h.kind, o.receiver_user_id`,
     [holdId, adminId, text.slice(0, 1000)]
   );
   const row = result.rows[0];
-  if (!row) throw new HoldError("This hold is already lifted", 409);
+  if (!row) {
+    const open = await pool.query(`SELECT 1 FROM order_holds WHERE id = $1 AND lifted_at IS NULL`, [holdId]);
+    throw new HoldError(open.rowCount ? "The buyer's bank has not answered yet. The money waits until then" : "This hold is already lifted", 409);
+  }
   const orderId = Number(row.order_id);
   await tellLifted(orderId, row.kind === "buyer" ? Number(row.receiver_user_id) : null, text);
   return { order_id: orderId };
