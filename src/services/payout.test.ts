@@ -10,7 +10,9 @@ import { assertBooksMatch, deliverMessages, earn, openForCards } from "../testin
 import { noticesOf } from "../testing/people";
 import { StripeStandIn } from "../testing/stripeStandIn";
 import { payeeBalances } from "./ledger.service";
-import { getWithdrawOffer, listPayouts, payoutFailureText, runDates, runWeeklyPayouts, sweepPayouts, withdraw } from "./payout.service";
+import {
+  getWithdrawOffer, listPayouts, payoutFailureText, runDates, runWeeklyPayouts, startWithNextPayoutDay, sweepPayouts, withdraw,
+} from "./payout.service";
 import { updatePaymentSettings } from "./paymentSettings.service";
 import { hashPassword } from "./password.service";
 import { checkWithdrawProof, sendWithdrawCode } from "./withdrawCheck.service";
@@ -216,6 +218,18 @@ test("the weekly run pays everybody who has enough, once", { skip: needsDatabase
   assert.equal((await sentTo(m.seller)).length, 2);
   await deliverMessages(stripe);
   await assertBooksMatch(stripe);
+});
+
+test("a new payout day starts with the next one", { skip: needsDatabase }, async () => {
+  await earn(stripe, m);
+  stripe.settle();
+  const tuesday = new Date("2031-01-07T15:00:00Z");
+  await startWithNextPayoutDay("monday", tuesday);
+  await updatePaymentSettings({ payout_weekday: "monday" });
+  await runWeeklyPayouts(tuesday);
+  assert.equal((await sentTo(m.seller)).length, 0, "yesterday is not made up for");
+  await runWeeklyPayouts(new Date("2031-01-13T15:00:00Z"));
+  assert.equal((await sentTo(m.seller)).length, 1);
 });
 
 test("without weekly payouts only old money goes out, however little", { skip: needsDatabase }, async () => {

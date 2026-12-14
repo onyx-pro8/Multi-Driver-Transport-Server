@@ -458,6 +458,14 @@ export async function runWeeklyPayouts(now = new Date(), limit = 20): Promise<vo
   }
 }
 
+/** The payout day changes: the first payouts are on the next such day. Without this, the day that has just passed would be made up for at once. */
+export async function startWithNextPayoutDay(weekday: Weekday, now = new Date()): Promise<void> {
+  await pool.query(`INSERT INTO payout_runs (run_date, livemode, finished_at) VALUES ($1::date, $2, NOW()) ON CONFLICT DO NOTHING`, [
+    runDates(now, weekday).last,
+    isLiveMode(),
+  ]);
+}
+
 /** Payouts still to send, payouts whose end never arrived, and the weekly run. */
 export async function sweepPayouts(limit = 20): Promise<void> {
   if (!getStripeGateway()) return;

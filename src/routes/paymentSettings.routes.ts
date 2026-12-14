@@ -3,6 +3,7 @@ import { z } from "zod";
 import { AuthenticatedRequest, requireAdmin, requireAuth } from "../dependencies/auth.middleware";
 import { WEEKDAYS, type PaymentSettings } from "../models/payments.model";
 import { logAdminAction } from "../services/adminAudit.service";
+import { RUN_HOUR, runDates, startWithNextPayoutDay } from "../services/payout.service";
 import { currencyOverview, switchToCanadianDollars } from "../services/platformCurrency.service";
 import {
   PaymentSettingsError,
@@ -26,13 +27,20 @@ const LABELS: Record<Exclude<keyof PaymentSettings, "payouts_required_since" | "
   minimum_payout: "smallest payout",
 };
 
+/** The rules, with the day and the hour (in Toronto) of the next weekly payouts. */
+const withNextPayouts = (settings: PaymentSettings) => ({
+  ...settings,
+  next_payout_on: settings.weekly_payouts ? runDates(new Date(), settings.payout_weekday).next : null,
+  payout_hour: RUN_HOUR,
+});
+
 /** The admin's payment and payout rules. */
 export const paymentSettingsRouter = Router();
 paymentSettingsRouter.use(requireAuth, requireAdmin);
 
 paymentSettingsRouter.get("/", async (_req: AuthenticatedRequest, res: Response) => {
   try {
-    res.json(await getPaymentSettings({ fresh: true }));
+    res.json(withNextPayouts(await getPaymentSettings({ fresh: true })));
   } catch (err) {
     console.error("[payments] settings not loaded:", err);
     res.status(500).json({ error: "Could not load the payment settings" });
@@ -93,6 +101,8 @@ paymentSettingsRouter.patch("/", async (req: AuthenticatedRequest, res: Response
   }
   try {
     const before = await getPaymentSettings({ fresh: true });
+    const { payout_weekday } = parsed.data;
+    if (payout_weekday && payout_weekday !== before.payout_weekday) await startWithNextPayoutDay(payout_weekday);
     const after = await updatePaymentSettings(parsed.data);
     const changed = (Object.keys(LABELS) as (keyof typeof LABELS)[]).filter((key) => before[key] !== after[key]);
     if (changed.length > 0) {
@@ -107,7 +117,7 @@ paymentSettingsRouter.patch("/", async (req: AuthenticatedRequest, res: Response
         details: Object.fromEntries(changed.map((key) => [key, { from: before[key], to: after[key] }])),
       });
     }
-    res.json(after);
+    res.json(withNextPayouts(after));
   } catch (err) {
     if (err instanceof PaymentSettingsError) return res.status(err.status).json({ error: err.message });
     console.error("[payments] settings not saved:", err);
