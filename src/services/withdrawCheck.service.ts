@@ -10,7 +10,8 @@ import { sendSzpNotice } from "./szpNotice.service";
  * somebody who finds an open browser cannot start a withdrawal.
  */
 
-const CODE_MINUTES = 10;
+/** A code works this long. */
+export const CODE_MINUTES = 10;
 const MAX_TRIES = 5;
 const PAUSE_MINUTES = 15;
 

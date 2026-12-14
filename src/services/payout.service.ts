@@ -6,7 +6,7 @@ import { listAdminUserIds, notifyUsers } from "./notification.service";
 import { getPaymentSettings } from "./paymentSettings.service";
 import { PayoutError, dayText, syncPayoutAccount, tellPayee } from "./payoutAccount.service";
 import { StripeCallError, getStripeGateway, isLiveMode, requireStripe, type PayoutSnapshot } from "./stripeGateway.service";
-import { checkWithdrawProof, type WithdrawProof } from "./withdrawCheck.service";
+import { CODE_MINUTES, checkWithdrawProof, type WithdrawProof } from "./withdrawCheck.service";
 
 /**
  * Money from a person's Stripe account to their bank.
@@ -120,6 +120,8 @@ export interface WithdrawOffer {
   reason: string | null;
   /** MDTMS can send a code to the person's Safe Zone Patrol app. */
   szp_linked: boolean;
+  /** A code was sent there that still works, so the person can type it without asking again. */
+  code_waiting: boolean;
 }
 
 function whyNot(available: number, amount: number, minimum: number): string | null {
@@ -138,9 +140,11 @@ export async function getWithdrawOffer(userId: number): Promise<WithdrawOffer> {
     payeeBalances(pool, userId, isLiveMode()),
     pool.query(
       `SELECT u.szp_subject_id, pa.stripe_account_id, pa.status, pa.bank_name, pa.bank_last4,
-              EXISTS (SELECT 1 FROM payouts p WHERE p.user_id = u.id AND p.livemode = $2 AND p.status IN ('ready', 'sending')) AS open
+              EXISTS (SELECT 1 FROM payouts p WHERE p.user_id = u.id AND p.livemode = $2 AND p.status IN ('ready', 'sending')) AS open,
+              EXISTS (SELECT 1 FROM withdraw_checks c
+                      WHERE c.user_id = u.id AND c.code_hash IS NOT NULL AND c.code_sent_at > NOW() - ($3 || ' minutes')::interval) AS code_waiting
        FROM users u LEFT JOIN payout_accounts pa ON pa.user_id = u.id AND pa.livemode = $2 WHERE u.id = $1`,
-      [userId, isLiveMode()]
+      [userId, isLiveMode(), String(CODE_MINUTES)]
     ),
   ]);
   const row = found.rows[0];
@@ -157,6 +161,7 @@ export async function getWithdrawOffer(userId: number): Promise<WithdrawOffer> {
     bank: row?.bank_last4 ? { name: String(row.bank_name ?? "Bank account"), last4: String(row.bank_last4) } : null,
     reason: !active ? NOT_REGISTERED : row.open ? STILL_SENDING : whyNot(available, amount, minimum),
     szp_linked: Boolean(row?.szp_subject_id),
+    code_waiting: row?.code_waiting === true,
   };
 }
 

@@ -83,7 +83,7 @@ test("withdrawing: set aside, sent, paid, and back again when the bank returns i
 
   stripe.settle();
   const offer = await getWithdrawOffer(dan);
-  assert.deepEqual(offer, { amount: earned / 100, arriving: 0, minimum: 10, fee: 0, bank: { name: "ROYAL BANK OF CANADA", last4: "6789" }, reason: null, szp_linked: false });
+  assert.deepEqual(offer, { amount: earned / 100, arriving: 0, minimum: 10, fee: 0, bank: { name: "ROYAL BANK OF CANADA", last4: "6789" }, reason: null, szp_linked: false, code_waiting: false });
   await assert.rejects(withdraw(dan, { password: "wrong" }), (err: Error & { status?: number }) => err.status === 422 && /4 tries left/.test(err.message));
   assert.deepEqual(await moneyOf(dan), [0, earned, 0]);
 
@@ -305,10 +305,12 @@ test("the code from the Safe Zone Patrol app works once, for ten minutes, with f
     await pool.query(`UPDATE users SET szp_subject_id = $2 WHERE id = $1`, [dan, `subject-${dan}`]);
     assert.equal(await sendWithdrawCode(dan), true);
     await assert.rejects(sendWithdrawCode(dan), /Wait a minute/);
+    assert.equal((await getWithdrawOffer(dan)).code_waiting, true, "the page asks for that code when it is opened again");
     const code = codeIn();
     await assert.rejects(checkWithdrawProof(m.drivers[1], { code }), /wrong or too old/, "only for the person it was sent to");
     await checkWithdrawProof(dan, { code });
     await assert.rejects(checkWithdrawProof(dan, { code }), /wrong or too old/, "once only");
+    assert.equal((await getWithdrawOffer(dan)).code_waiting, false);
 
     await oneMinuteLater();
     await sendWithdrawCode(dan);
