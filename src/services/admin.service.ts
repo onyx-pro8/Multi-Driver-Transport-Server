@@ -1091,9 +1091,11 @@ export async function deleteOrderAsAdmin(orderId: number, adminId: number, reaso
   }
   if (order.payment_status === "paid") {
     throw new AdminError(
-      order.card_payment
-        ? "This order is paid by card. Cancel it first: the money then goes back to the buyer's card."
-        : "The payment is recorded as paid. Record the refund first, then delete the order.",
+      !order.card_payment
+        ? "The payment is recorded as paid. Record the refund first, then delete the order."
+        : order.tracking_status === "CANCELLED"
+          ? "The buyer paid by card and did not get everything back, so this order stays in the records."
+          : "This order is paid by card. Cancel it first: the money then goes back to the buyer's card.",
       409
     );
   }
