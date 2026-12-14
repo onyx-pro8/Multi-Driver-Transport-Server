@@ -264,6 +264,35 @@ function readPayout(p: Stripe.Payout): PayoutSnapshot {
   };
 }
 
+/**
+ * Who adds a webhook at Stripe picks one of two formats, "Snapshot" or "Thin".
+ * MDTMS only needs to know what happened to which object, and both say that.
+ */
+function readMessage(stripe: Stripe, rawBody: Buffer, signature: string, secret: string): StripeEventInfo {
+  if (JSON.parse(rawBody.toString("utf8"))?.object === "v2.core.event") {
+    const event = stripe.parseEventNotification(rawBody, signature, secret);
+    const object = ("related_object" in event ? event.related_object : null) as { id?: unknown } | null;
+    return {
+      id: event.id,
+      type: event.type.replace(/^v1\./, ""),
+      livemode: event.livemode,
+      account: event.context?.segments.at(-1) ?? null,
+      object_id: typeof object?.id === "string" ? object.id : null,
+      created: new Date(event.created),
+    };
+  }
+  const event = stripe.webhooks.constructEvent(rawBody, signature, secret);
+  const object = event.data.object as { id?: unknown };
+  return {
+    id: event.id,
+    type: event.type,
+    livemode: event.livemode,
+    account: event.account ?? null,
+    object_id: typeof object?.id === "string" ? object.id : null,
+    created: new Date(event.created * 1000),
+  };
+}
+
 /** Stripe's own test server (stripe-mock) for checking requests on this computer. Only with a test key. */
 function localApiHost(mode: StripeMode): { host: string; port: string; protocol: "http" } | null {
   const raw = (process.env.STRIPE_LOCAL_API ?? "").trim();
@@ -541,16 +570,7 @@ export function createStripeGateway(config: StripeConfig): StripeGateway {
       let last: unknown = new Error("No webhook signing secret is set");
       for (const secret of config.webhookSecrets) {
         try {
-          const event = stripe.webhooks.constructEvent(rawBody, signature, secret);
-          const object = event.data.object as { id?: unknown };
-          return {
-            id: event.id,
-            type: event.type,
-            livemode: event.livemode,
-            account: event.account ?? null,
-            object_id: typeof object?.id === "string" ? object.id : null,
-            created: new Date(event.created * 1000),
-          };
+          return readMessage(stripe, rawBody, signature, secret);
         } catch (err) {
           last = err;
         }

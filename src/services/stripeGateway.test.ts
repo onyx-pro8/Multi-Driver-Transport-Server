@@ -239,3 +239,22 @@ test("a webhook is believed only with a signature made with one of the two secre
   const none = createStripeGateway({ secretKey: "sk_test_local", webhookSecrets: [], mode: "test" });
   assert.throws(() => none.readEvent(Buffer.from(payload), sign("whsec_one")));
 });
+
+test("a webhook in Stripe's Thin format says the same", () => {
+  const message = {
+    id: "evt_test_1", object: "v2.core.event", type: "v1.payout.paid", livemode: false, created: "2027-01-15T08:00:00.000Z", context: "acct_1",
+    related_object: { id: "po_1", type: "payout", url: "/v1/payouts/po_1" },
+  };
+  const read = (value: object, secret = "whsec_two") => {
+    const payload = JSON.stringify(value);
+    return gateway.readEvent(Buffer.from(payload), Stripe.webhooks.generateTestHeaderString({ payload, secret }));
+  };
+  const expected = {
+    id: "evt_test_1", type: "payout.paid", livemode: false, account: "acct_1", object_id: "po_1", created: new Date("2027-01-15T08:00:00.000Z"),
+  };
+  assert.deepEqual(read(message), expected);
+  assert.throws(() => read(message, "whsec_other"));
+  // Our own account has no context, and some messages are about no object.
+  const { related_object, ...bare } = message;
+  assert.deepEqual(read({ ...bare, context: null }), { ...expected, account: null, object_id: null });
+});
