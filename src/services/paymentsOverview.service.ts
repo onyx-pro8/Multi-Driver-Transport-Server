@@ -27,7 +27,7 @@ export interface PaymentsOverview {
   owed: { people: number; storage: number; refunds: number; total: number };
   /** What the platform may send to its own bank now without touching other people's money. */
   free: number | null;
-  /** More than zero: Stripe holds less than MDTMS owes. */
+  /** More than zero: Stripe holds less than MDTMS owes. What banks keep while they look into a dispute is not missing: it may come back. */
   missing: number;
   /** Money in people's own Stripe accounts. */
   with_people: { available: number; in_payout: number; returning: number };
@@ -159,7 +159,7 @@ export async function getPaymentsOverview(): Promise<PaymentsOverview> {
     stripe: balance ? { available: fromCents(balance.available_cents), pending: fromCents(balance.pending_cents) } : null,
     owed: { people: fromCents(people), storage: fromCents(storage), refunds: fromCents(refunds), total: fromCents(owed) },
     free: balance ? fromCents(Math.max(balance.available_cents - owed, 0)) : null,
-    missing: balance ? fromCents(Math.max(owed - balance.available_cents - balance.pending_cents, 0)) : 0,
+    missing: balance ? fromCents(Math.max(owed - balance.available_cents - balance.pending_cents - totals.disputes_open, 0)) : 0,
     with_people: { available: fromCents(-totals.payee_available), in_payout: fromCents(-totals.payee_in_payout), returning: fromCents(-totals.payee_returning) },
     platform: {
       income: fromCents(income), stripe_fees: fromCents(totals.stripe_fees), refunds_paid: fromCents(totals.refund_losses),

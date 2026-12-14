@@ -252,9 +252,13 @@ test("the overview lists what needs a look, until it is done", { skip: needsData
   assert.deepEqual(await fresh(), [
     `The buyer's bank disputes order #${disputed}`, `Order #${cancelled} was cancelled on the way`, `Money of order #${reported} is on hold`,
   ]);
-  const [first] = (await getPaymentsOverview()).attention.filter((a) => a.title.includes(`#${disputed}`));
+  const during = await getPaymentsOverview();
+  const [first] = during.attention.filter((a) => a.title.includes(`#${disputed}`));
   assert.match(first.text, /^CA\$141\.20: .+ Answer on Stripe's website before .+\.$/);
   assert.equal(first.link, `/orders/${disputed}`);
+  // The bank has taken the money for now, so Stripe holds less than the people are owed.
+  assert.ok(during.owed.total > during.stripe!.available + during.stripe!.pending);
+  assert.deepEqual([during.platform.disputes_open, during.missing], [141.2, 0]);
 
   stripe.closeDispute(dispute, "won");
   await deliverMessages(stripe);
