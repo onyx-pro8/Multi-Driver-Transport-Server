@@ -37,6 +37,8 @@ export async function currencyOverview(): Promise<CurrencyOverview> {
   };
 }
 
+const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
+
 /** Orders that were already placed keep their currency. */
 export async function switchToCanadianDollars(adminId: number): Promise<CurrencyOverview> {
   await updatePaymentSettings({ default_currency: PAYMENT_CURRENCY });
@@ -47,7 +49,7 @@ export async function switchToCanadianDollars(adminId: number): Promise<Currency
     await logAdminAction(
       {
         adminId, targetType: "settings", targetId: null, action: "payments.currency",
-        summary: `Switched prices from ${STARTED_WITH} to ${PAYMENT_CURRENCY}: ${listings} listings and ${zones} driver zones, numbers unchanged`,
+        summary: `Switched prices from ${STARTED_WITH} to ${PAYMENT_CURRENCY}: ${count(listings, "listing")} and ${count(zones, "driver zone")}, numbers unchanged`,
         details: { listings, zones },
       },
       client
