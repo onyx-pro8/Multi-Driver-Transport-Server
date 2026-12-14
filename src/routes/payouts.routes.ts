@@ -11,7 +11,7 @@ import {
   startPayoutRegistration,
 } from "../services/payoutAccount.service";
 import { buildStatement, getPersonMoney } from "../services/personMoney.service";
-import { StripeCallError } from "../services/stripeGateway.service";
+import { StripeCallError, rememberRefusal } from "../services/stripeGateway.service";
 import { sendWithdrawCode } from "../services/withdrawCheck.service";
 
 /** Registration for payouts, earnings and withdrawals, for the person themselves; the list of people for the admin. */
@@ -24,7 +24,9 @@ export function sendPaymentError(res: Response, err: unknown, fallback: string) 
   if (typeof status === "number") return res.status(status).json({ error: (err as Error).message });
   if (err instanceof StripeCallError) {
     console.error("[stripe]", err.code ?? "", err.message);
-    return res.status(502).json({ error: "Stripe did not answer as expected. Please try again in a minute." });
+    if (err.outcome === "unknown") return res.status(502).json({ error: "Stripe did not answer as expected. Please try again in a minute." });
+    rememberRefusal(err);
+    return res.status(502).json({ error: "Stripe did not accept this. If it happens again, tell the System Admin, who sees the reason on the Payments page under Setup." });
   }
   console.error(`[payments] ${fallback}:`, err);
   return res.status(500).json({ error: fallback });

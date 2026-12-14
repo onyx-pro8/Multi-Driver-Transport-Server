@@ -8,7 +8,7 @@ import {
   type PaymentSettings,
   type Weekday,
 } from "../models/payments.model";
-import { getStripeGateway, readStripeConfig, StripeCallError, type StripeMode } from "./stripeGateway.service";
+import { getStripeGateway, readStripeConfig, recentRefusal, StripeCallError, type StripeMode } from "./stripeGateway.service";
 
 /** The admin's payment and payout rules. Everything is off until an admin turns it on. */
 
@@ -171,6 +171,8 @@ export async function checkStripeConnection(): Promise<StripeConnectionCheck> {
   const last = await pool.query(`SELECT MAX(received_at) AS at FROM stripe_events WHERE livemode = $1`, [gateway.mode === "live"]);
   check.last_event_at = last.rows[0]?.at ? new Date(last.rows[0].at).toISOString() : null;
   if (!check.last_event_at && secrets > 0) check.warnings.push("No message from Stripe has arrived yet");
+  const refusal = recentRefusal();
+  if (refusal) check.warnings.push(`In the last hour somebody could not go on because Stripe refused it. Stripe's reason: ${refusal.replace(/\.$/, "")}`);
   check.ready = check.problems.length === 0;
   return check;
 }

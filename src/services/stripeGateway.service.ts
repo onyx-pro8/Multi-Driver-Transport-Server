@@ -62,6 +62,16 @@ export class StripeCallError extends Error {
   }
 }
 
+let lastRefusal: { reason: string; at: number } | null = null;
+
+/** Somebody could not go on because Stripe said no. Usually something is not set up at Stripe yet. */
+export function rememberRefusal(err: StripeCallError): void {
+  lastRefusal = { reason: err.message, at: Date.now() };
+}
+
+/** Stripe's reason, for the System Admin, for an hour or until the server restarts. */
+export const recentRefusal = (): string | null => (lastRefusal && Date.now() - lastRefusal.at < 3_600_000 ? lastRefusal.reason : null);
+
 /** Stripe is not set up on this server. */
 export class StripeNotReadyError extends Error {
   status = 503;

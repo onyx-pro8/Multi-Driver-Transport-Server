@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
-import express from "express";
+import express, { type Response } from "express";
 import { pool } from "../database";
 import { PAYMENT_SETTINGS_DEFAULTS } from "../models/payments.model";
+import { sendPaymentError } from "../routes/payouts.routes";
 import { stripeWebhookRouter } from "../routes/stripeWebhook.routes";
 import { addPerson, noticesOf } from "../testing/people";
 import { StripeStandIn } from "../testing/stripeStandIn";
@@ -290,4 +291,24 @@ test("the admin's check says what is missing", { skip: needsDatabase }, async ()
   const s = await updatePaymentSettings({ card_payments: true, platform_fee_percent: 8, platform_fee_fixed: 0.5 });
   assert.equal(s.card_payments, true);
   await updatePaymentSettings({ card_payments: false });
+});
+
+test("when Stripe refuses something, the admin's check tells why", { skip: needsDatabase }, async () => {
+  const person = await addPerson(["driver"]);
+  const answered: string[] = [];
+  const res = { status: () => res, json: (body: { error: string }) => answered.push(body.error) } as unknown as Response;
+  const tryIt = () => startPayoutRegistration(person, true).then(() => answered.push("ok"), (err) => sendPaymentError(res, err, ""));
+
+  stripe.failNext(/accounts/);
+  await tryIt();
+  assert.deepEqual((await checkStripeConnection()).warnings, []);
+  stripe.failNext(/accounts/, { status: 400 });
+  await tryIt();
+  await tryIt();
+  assert.match(answered[0], /did not answer/);
+  assert.match(answered[1], /tell the System Admin/);
+  assert.equal(answered[2], "ok");
+  const check = await checkStripeConnection();
+  assert.equal(check.ready, true);
+  assert.match(check.warnings[0], /The stand-in was asked to fail$/);
 });
