@@ -28,7 +28,7 @@ import {
 } from "./payoutAccount.service";
 import { checkStripeConnection, getPaymentSettings, platformFeeCents, updatePaymentSettings } from "./paymentSettings.service";
 import { processStripeEvent, receiveStripeEvent, sweepStripeEvents } from "./stripeEvents.service";
-import type { AccountSnapshot } from "./stripeGateway.service";
+import { requireStripe, setStripeGatewayForTests, type AccountSnapshot } from "./stripeGateway.service";
 
 const stripe = new StripeStandIn();
 const DAY = 86400_000;
@@ -291,6 +291,25 @@ test("the admin's check says what is missing", { skip: needsDatabase }, async ()
   const s = await updatePaymentSettings({ card_payments: true, platform_fee_percent: 8, platform_fee_fixed: 0.5 });
   assert.equal(s.card_payments, true);
   await updatePaymentSettings({ card_payments: false });
+});
+
+test("a test key is enough to try payments, but real money needs the webhook secrets", { skip: needsDatabase }, async () => {
+  const missing = /webhook secrets are not set/;
+  try {
+    process.env.STRIPE_WEBHOOK_SECRET = "";
+    process.env.STRIPE_CONNECT_WEBHOOK_SECRET = "";
+    let check = await checkStripeConnection();
+    assert.equal(check.ready, true);
+    assert.match(check.warnings[0], missing);
+    setStripeGatewayForTests({ ...requireStripe(), mode: "live" });
+    check = await checkStripeConnection();
+    assert.equal(check.mode, "live");
+    assert.equal(check.ready, false);
+    assert.ok(check.problems.some((problem) => missing.test(problem)));
+  } finally {
+    setStripeGatewayForTests(null);
+    stripe.useInThisProcess();
+  }
 });
 
 test("when Stripe refuses something, the admin's check tells why", { skip: needsDatabase }, async () => {

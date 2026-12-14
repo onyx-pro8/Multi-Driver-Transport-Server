@@ -148,8 +148,11 @@ export async function checkStripeConnection(): Promise<StripeConnectionCheck> {
     check.problems.push("MDTMS_PUBLIC_URL must start with https:// for real payments");
   }
   const secrets = config?.webhookSecrets.length ?? 2;
-  if (secrets === 0) check.problems.push("The webhook secrets are not set, so MDTMS will not hear when somebody pays or registers");
-  else if (secrets === 1) check.warnings.push("Only one of the two webhook secrets is set (STRIPE_WEBHOOK_SECRET, STRIPE_CONNECT_WEBHOOK_SECRET)");
+  if (secrets === 0) {
+    // Without Stripe's messages MDTMS asks Stripe itself every minute. That is enough to try it out, not for real money.
+    if (gateway.mode === "live") check.problems.push("The webhook secrets are not set, so MDTMS will not hear when somebody pays or registers");
+    else check.warnings.push("The webhook secrets are not set. MDTMS asks Stripe itself every minute, which is enough for a test, but it does not hear about new disputes");
+  } else if (secrets === 1) check.warnings.push("Only one of the two webhook secrets is set (STRIPE_WEBHOOK_SECRET, STRIPE_CONNECT_WEBHOOK_SECRET)");
   try {
     const platform = await gateway.getPlatform();
     if (platform.country !== PAYOUT_COUNTRY) {
