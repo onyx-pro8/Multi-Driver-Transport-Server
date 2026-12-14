@@ -210,7 +210,7 @@ test("a refusal is told apart from a lost answer", async () => {
   answers = [{ status: 400, body: { error: { type: "invalid_request_error", code: "balance_insufficient", message: "Not enough" } } }];
   await assert.rejects(
     gateway.createPayout({ account_id: "acct_1", payout_id: 1, amount_cents: 1, key: "a" }),
-    (err: StripeCallError) => err.outcome === "refused" && err.code === "balance_insufficient"
+    (err: StripeCallError) => err.outcome === "refused" && err.code === "balance_insufficient" && err.message === "Not enough"
   );
   answers = [{ status: 500, body: { error: { type: "api_error", message: "Oops" } } }];
   await assert.rejects(

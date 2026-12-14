@@ -89,7 +89,9 @@ export function toStripeCallError(err: unknown): StripeCallError {
   ]);
   const said4xx = typeof e?.statusCode === "number" && e.statusCode >= 400 && e.statusCode < 500 && e.statusCode !== 409;
   const outcome = e?.type && refused.has(e.type) ? "refused" : said4xx ? "refused" : "unknown";
-  return new StripeCallError(String(e?.message ?? "Stripe did not answer"), outcome, e?.code ?? null);
+  // The library puts Stripe's request number in front. The reason is also read by people who cannot use it.
+  const reason = String(e?.message ?? "Stripe did not answer").replace(/^\[req_\w+\] /, "");
+  return new StripeCallError(reason, outcome, e?.code ?? null);
 }
 
 // ---------------------------------------------------------------------------
