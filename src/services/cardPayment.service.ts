@@ -127,7 +127,11 @@ function notDueReason(o: CardOrder): string | null {
   if (o.payment_status === "paid") return "This order is already paid.";
   if (o.payment_status === "refunded") return "This payment was sent back.";
   if (o.deleted || CLOSED.has(o.tracking_status)) return "This order is closed.";
-  if (o.tracking_status === "AWAITING_CONNECT") return "You can pay as soon as the seller accepts the order.";
+  if (o.tracking_status === "AWAITING_CONNECT") {
+    return o.pickup
+      ? "You can pay as soon as the seller accepts the order."
+      : "You can pay once the seller has accepted the order and every driver has confirmed. The price of the delivery is known then.";
+  }
   if (!o.pickup && o.route_id == null) {
     return "You can pay as soon as every driver has confirmed. The price of the delivery is known then.";
   }

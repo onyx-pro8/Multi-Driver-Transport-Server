@@ -68,7 +68,7 @@ test("delivery: the buyer pays one clear total once every driver has confirmed",
   assert.equal((await getProductById(product))!.offer.card, true);
   const { id } = await placeOrder(m, product);
   assert.equal((await order(id)).card_payment, true);
-  await assert.rejects(startCardPayment(id, m.buyer), refused(/as soon as the seller accepts/, 409));
+  await assert.rejects(startCardPayment(id, m.buyer), refused(/seller has accepted the order and every driver has confirmed/, 409));
   await acceptOrder(id, sellerOf(m));
   await assert.rejects(startCardPayment(id, m.buyer), refused(/every driver has confirmed/, 409));
   assert.ok(!(await noticesOf(m.buyer)).some((t) => t.startsWith("Pay ")), "nothing to pay yet");
