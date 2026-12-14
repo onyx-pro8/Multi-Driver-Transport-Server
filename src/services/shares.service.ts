@@ -162,7 +162,7 @@ async function returnUnusedStorage(client: Db, payment: { id: number; order_id: 
   );
   const { unused, open, done } = storage.rows[0];
   if (open || done || Number(unused) <= 0) return null;
-  const id = await addRefund(client, { card_payment_id: payment.id, kind: "storage", amount_cents: Number(unused), reason: "storage you paid for that was not needed" });
+  const id = await addRefund(client, { card_payment_id: payment.id, kind: "storage", amount_cents: Number(unused), reason: "storage that was paid for but not needed" });
   await postLedger(client, {
     reference: `refund:${id}`, kind: "refund", livemode: payment.livemode, order_id: payment.order_id, note: "Unused storage",
     lines: [{ account: "storage_held", amount_cents: Number(unused) }, { account: "refunds_payable", amount_cents: -Number(unused) }],
