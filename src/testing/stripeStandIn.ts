@@ -178,11 +178,16 @@ export class StripeStandIn {
     if (!p) throw new Error(`No payout ${payoutId}`);
     const wasOut = p.status !== "failed" && p.status !== "canceled";
     p.status = status;
+    const a = this.account(p.account);
+    if (status !== "paid" && wasOut) a.available += p.amount;
     if (status === "failed") {
       p.failure_code = "account_closed";
       p.failure_message = "The bank account has been closed";
+      // Like Stripe: no more payouts until the person gives another bank account.
+      a.payouts_enabled = false;
+      a.currently_due = ["external_account"];
+      this.emit("account.external_account.updated", { id: `ba_${a.id}`, object: "bank_account" }, a.id);
     }
-    if (status !== "paid" && wasOut) this.account(p.account).available += p.amount;
     this.emit(`payout.${status}`, p, p.account);
   }
 

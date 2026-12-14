@@ -422,7 +422,8 @@ export function dayText(date: Date): string {
   return date.toLocaleDateString("en-CA", { month: "long", day: "numeric", year: "numeric", timeZone: PAYOUT_TIME_ZONE });
 }
 
-async function tellPayee(userId: number, title: string, body: string): Promise<void> {
+/** Tells one person on the website and, when they are linked, in their Safe Zone Patrol app. */
+export async function tellPayee(userId: number, title: string, body: string): Promise<void> {
   await notifyUsers({ user_ids: [userId], type: "payment", title, body, link: "/payouts" });
   void sendSzpNotice({ user_id: userId, title, body, path: "/payouts", link_label: "Open payouts" });
 }

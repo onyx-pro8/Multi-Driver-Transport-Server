@@ -79,6 +79,7 @@ export async function ensurePaymentsSchema(client: PoolClient): Promise<void> {
 
   await ensureLedger(client);
   await ensureCardPayments(client);
+  await ensurePayouts(client);
 }
 
 /**
@@ -219,6 +220,64 @@ async function ensureCardPayments(client: PoolClient): Promise<void> {
       attempts   INTEGER     NOT NULL DEFAULT 0,
       used_at    TIMESTAMPTZ,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+}
+
+/** Money on its way from people's Stripe accounts to their banks. */
+async function ensurePayouts(client: PoolClient): Promise<void> {
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS payouts (
+      id               SERIAL      PRIMARY KEY,
+      user_id          INTEGER     NOT NULL REFERENCES users(id),
+      livemode         BOOLEAN     NOT NULL,
+      kind             TEXT        NOT NULL CHECK (kind IN ('weekly', 'withdraw', 'stripe')),
+      run_date         DATE,
+      account_id       TEXT        NOT NULL,
+      bank_name        TEXT,
+      bank_last4       TEXT,
+      amount_cents     INTEGER     NOT NULL CHECK (amount_cents > 0),
+      status           TEXT        NOT NULL DEFAULT 'ready'
+                       CHECK (status IN ('ready', 'sending', 'sent', 'paid', 'failed', 'canceled')),
+      steps            INTEGER     NOT NULL DEFAULT 1,
+      stripe_payout_id TEXT        UNIQUE,
+      arrival_date     TIMESTAMPTZ,
+      attempt          INTEGER     NOT NULL DEFAULT 1,
+      failures         INTEGER     NOT NULL DEFAULT 0,
+      try_at           TIMESTAMPTZ DEFAULT NOW(),
+      failure_code     TEXT,
+      error            TEXT,
+      created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      done_at          TIMESTAMPTZ
+    );
+  `);
+  await client.query(`CREATE INDEX IF NOT EXISTS idx_payouts_user ON payouts (user_id, created_at DESC);`);
+  await client.query(`CREATE INDEX IF NOT EXISTS idx_payouts_due ON payouts (try_at) WHERE try_at IS NOT NULL;`);
+  // One at a time for each person, and once in each weekly run.
+  await client.query(`CREATE UNIQUE INDEX IF NOT EXISTS idx_payouts_one_open ON payouts (user_id, livemode) WHERE status IN ('ready', 'sending');`);
+  await client.query(`CREATE UNIQUE INDEX IF NOT EXISTS idx_payouts_run ON payouts (user_id, livemode, run_date) WHERE run_date IS NOT NULL;`);
+
+  // The weekly run, so a restart continues it and never starts it twice.
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS payout_runs (
+      run_date    DATE        NOT NULL,
+      livemode    BOOLEAN     NOT NULL,
+      started_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      finished_at TIMESTAMPTZ,
+      PRIMARY KEY (run_date, livemode)
+    );
+  `);
+  await client.query(`ALTER TABLE payout_accounts ADD COLUMN IF NOT EXISTS last_run DATE;`);
+
+  // The one-time code for a withdrawal (only its hash), and wrong tries.
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS withdraw_checks (
+      user_id      INTEGER     PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      code_hash    TEXT,
+      code_sent_at TIMESTAMPTZ,
+      tries        INTEGER     NOT NULL DEFAULT 0,
+      tries_since  TIMESTAMPTZ
     );
   `);
 }

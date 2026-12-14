@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { after, before, beforeEach, test } from "node:test";
 import { pool } from "../database";
-import { addListing, arrangeDelivery, buyerOf, driverCtx, openMarket, placeOrder, sellerOf, type Market } from "../testing/market";
-import { assertBooksMatch, deliverMessages, openForCards, orderBooks, payByCard, register } from "../testing/payments";
+import { buyerOf, driverCtx, openMarket, type Market } from "../testing/market";
+import * as money from "../testing/payments";
+import { assertBooksMatch, deliverMessages, openForCards, orderBooks, register, waitOver } from "../testing/payments";
 import { noticesOf } from "../testing/people";
 import { StripeStandIn } from "../testing/stripeStandIn";
 import { getCardPaymentView } from "./cardPayment.service";
@@ -37,26 +38,11 @@ beforeEach(async () => {
 
 const shares = async (orderId: number) => (await pool.query(`SELECT * FROM earning_allocations WHERE order_id = $1 ORDER BY id`, [orderId])).rows;
 const states = async (orderId: number) => (await shares(orderId)).map((s) => s.status);
-/** The waiting time of every share of this order is over. */
-const waitOver = (orderId: number) => pool.query(`UPDATE earning_allocations SET eligible_at = NOW(), try_at = NULL WHERE order_id = $1 AND status IN ('ready', 'releasing')`, [orderId]);
 const accountOf = async (userId: number) =>
   stripe.accounts.get((await pool.query(`SELECT stripe_account_id FROM payout_accounts WHERE user_id = $1`, [userId])).rows[0].stripe_account_id)!;
 
-/** Paid by card, packed, and with the first driver. Shares: goods, leg 1, leg 2, storage. */
-async function onTheRoad(): Promise<{ id: number; segments: number[] }> {
-  const { id } = await placeOrder(m, await addListing(m));
-  const { segments } = await arrangeDelivery(m, id);
-  await payByCard(stripe, id, m.buyer);
-  await updateOrderStatus(id, "PICKUP_AVAILABLE", sellerOf(m));
-  await updateSegmentLegStatus(segments[0], "picked_up", driverCtx(m.drivers[0]));
-  return { id, segments };
-}
-async function delivered(): Promise<number> {
-  const { id, segments } = await onTheRoad();
-  await updateSegmentLegStatus(segments[1], "in_transit", driverCtx(m.drivers[1]));
-  await updateOrderStatus(id, "DELIVERED", buyerOf(m));
-  return id;
-}
+const onTheRoad = () => money.onTheRoad(stripe, m);
+const delivered = () => money.delivered(stripe, m);
 
 test("a leg counts as done when somebody else proves it", () => {
   const legs = (...started: boolean[]): LegState[] => started.map((s, i) => ({ segment_index: i, driver_id: 10 + i, started: s }));

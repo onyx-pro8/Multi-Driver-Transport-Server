@@ -1,6 +1,7 @@
 import { Response, Router } from "express";
 import { z } from "zod";
 import { AuthenticatedRequest, requireAdmin, requireAuth } from "../dependencies/auth.middleware";
+import { getWithdrawOffer, withdraw } from "../services/payout.service";
 import {
   getPayoutState,
   listPayees,
@@ -10,8 +11,9 @@ import {
   startPayoutRegistration,
 } from "../services/payoutAccount.service";
 import { StripeCallError } from "../services/stripeGateway.service";
+import { sendWithdrawCode } from "../services/withdrawCheck.service";
 
-/** Registration for payouts, for the person themselves and for the admin. */
+/** Registration for payouts and withdrawals, for the person themselves; the list of people for the admin. */
 export const payoutsRouter = Router();
 payoutsRouter.use(requireAuth);
 
@@ -60,6 +62,38 @@ payoutsRouter.post("/dashboard", async (req: AuthenticatedRequest, res: Response
     res.json(await openPayoutDashboard(req.userId!));
   } catch (err) {
     sendPaymentError(res, err, "Could not open Stripe");
+  }
+});
+
+/** What would go to the bank now, shown before the person confirms. */
+payoutsRouter.get("/withdraw", async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    res.json(await getWithdrawOffer(req.userId!));
+  } catch (err) {
+    sendPaymentError(res, err, "Could not look up your money");
+  }
+});
+
+payoutsRouter.post("/withdraw/code", async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    res.json({ sent: await sendWithdrawCode(req.userId!) });
+  } catch (err) {
+    sendPaymentError(res, err, "Could not send the code");
+  }
+});
+
+const withdrawSchema = z.union([
+  z.object({ code: z.string().trim().regex(/^\d{6}$/) }),
+  z.object({ password: z.string().min(1).max(200) }),
+]);
+
+payoutsRouter.post("/withdraw", async (req: AuthenticatedRequest, res: Response) => {
+  const parsed = withdrawSchema.safeParse(req.body ?? {});
+  if (!parsed.success) return res.status(400).json({ error: "Type the 6 digits of the code, or your password" });
+  try {
+    res.json(await withdraw(req.userId!, parsed.data));
+  } catch (err) {
+    sendPaymentError(res, err, "Could not start the withdrawal");
   }
 });
 

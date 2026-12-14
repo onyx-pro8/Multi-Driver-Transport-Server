@@ -31,9 +31,9 @@ async function addZone(driver: number, name: string, at: { lat: number; lng: num
   const result = await pool.query(
     `INSERT INTO driver_zones
        (owner_user_id, driver_name, zone_name, resolution, h3_cells, transport_modes, transport_mode, rate_cost, currency,
-        base_fee, cost_per_km, schedule_pattern, operation_start_date, operation_end_date, operating_start_time, operating_end_time,
+        base_fee, cost_per_km, minimum_fee, schedule_pattern, operation_start_date, operation_end_date, operating_start_time, operating_end_time,
         pricing_mode, pitstop_storage_id, pitstop_auto, max_length_in, max_width_in, max_depth_in, max_weight_lbs)
-     VALUES ($1, $2, $2, 8, $3::jsonb, ARRAY['land'], 'land', 0, $4, $5, 0, 'daily', '2020-01-01', '2099-12-31', '00:00', '23:59',
+     VALUES ($1, $2, $2, 8, $3::jsonb, ARRAY['land'], 'land', 0, $4, 1, 0, $5, 'daily', '2020-01-01', '2099-12-31', '00:00', '23:59',
              'system', $6, FALSE, 100, 100, 100, 500) RETURNING id`,
     [driver, name, JSON.stringify(gridDisk(latLngToCell(at.lat, at.lng, 8), 4)), currency, fee, storage]
   );
@@ -60,7 +60,8 @@ export async function openMarket(options: { currency?: string; fees?: [number, n
   const storageId = Number(storage.rows[0].id);
   // Only this market's zones take part, so tests in one file do not mix.
   await pool.query(`UPDATE driver_zones SET available = FALSE`);
-  const fees = options.fees ?? [8, 7];
+  // The least each driver charges for a trip, which is more than these short trips cost.
+  const fees = options.fees ?? [18, 14];
   const zones: [number, number] = [
     await addZone(first, "South", PICKUP, fees[0], currency, storageId),
     await addZone(second, "North", DOOR, fees[1], currency, storageId),

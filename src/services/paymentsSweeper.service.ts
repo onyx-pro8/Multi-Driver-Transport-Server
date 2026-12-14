@@ -1,4 +1,5 @@
 import { sweepCardPayments } from "./cardPayment.service";
+import { sweepPayouts } from "./payout.service";
 import { recheckPayoutAccounts, sendPayoutRuleNotices } from "./payoutAccount.service";
 import { sweepRefunds } from "./refund.service";
 import { sweepShares } from "./shares.service";
@@ -12,6 +13,7 @@ const steps: [string, () => Promise<unknown>][] = [
   ["card payments", () => sweepCardPayments()],
   ["refunds", () => sweepRefunds()],
   ["shares", () => sweepShares()],
+  ["payouts", () => sweepPayouts()],
 ];
 
 /** One problem never stops the other steps. */

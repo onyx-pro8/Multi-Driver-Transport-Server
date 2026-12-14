@@ -1,5 +1,6 @@
 import { pool } from "../database";
 import { checkPaymentBySession } from "./cardPayment.service";
+import { syncPayout } from "./payout.service";
 import { closePayoutAccount, syncPayoutAccount } from "./payoutAccount.service";
 import { syncRefund } from "./refund.service";
 import { getStripeGateway, requireStripe, type StripeEventInfo } from "./stripeGateway.service";
@@ -96,6 +97,14 @@ async function handle(event: StripeEventInfo): Promise<void> {
     case "refund.updated":
     case "refund.failed":
       if (event.object_id) await syncRefund(event.object_id);
+      return;
+    case "payout.created":
+    case "payout.updated":
+    case "payout.paid":
+    case "payout.failed":
+    case "payout.canceled":
+      // Without an account it is the platform's own payout to its bank.
+      if (event.account && event.object_id) await syncPayout(event.account, event.object_id);
       return;
     default:
       return;
