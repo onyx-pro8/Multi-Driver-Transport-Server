@@ -1,11 +1,12 @@
 import { Response, Router } from "express";
 import { z } from "zod";
-import { AuthenticatedRequest, requireAuth } from "../dependencies/auth.middleware";
+import { AuthenticatedRequest, requireAdmin, requireAuth } from "../dependencies/auth.middleware";
 import { PAYMENT_TYPES } from "../models/mdtms.model";
 import { PAYMENT_CURRENCY } from "../models/payments.model";
 import { checkOrderPayment, startCardPayment } from "../services/cardPayment.service";
 import { closeWithDeliveryCode, renewDeliveryCode } from "../services/deliveryCode.service";
 import { getEarnings } from "../services/earnings.service";
+import { BUYER_PROBLEMS, addAdminHold, liftHold, listHolds, reportBuyerProblem, type BuyerProblem } from "../services/orderHold.service";
 import { changePaymentType, getOrderPayment, setPaymentStatus } from "../services/payment.service";
 import { cardPaymentsOn, getPaymentSettings } from "../services/paymentSettings.service";
 import { getStripeGateway } from "../services/stripeGateway.service";
@@ -127,6 +128,55 @@ paymentsRouter.post("/orders/:id/code/new", async (req: AuthenticatedRequest, re
   try {
     await renewDeliveryCode(id, req.userId!);
     res.json(await getOrderPayment(id, ctx(req)));
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+const problemSchema = z.object({
+  problem: z.enum(Object.keys(BUYER_PROBLEMS) as [BuyerProblem, ...BuyerProblem[]]),
+  note: z.string().trim().min(5, "Say in a few words what is wrong").max(900),
+});
+
+/** The buyer reports a problem: the money that is not released yet waits for the System Admin. */
+paymentsRouter.post("/orders/:id/problem", async (req: AuthenticatedRequest, res: Response) => {
+  const id = idParam(req.params.id);
+  if (!id) return res.status(400).json({ error: "Invalid order id" });
+  const parsed = problemSchema.safeParse(req.body ?? {});
+  if (!parsed.success) return res.status(400).json({ error: "Choose what is wrong and describe it", details: parsed.error.flatten().fieldErrors });
+  try {
+    await reportBuyerProblem(id, req.userId!, parsed.data.problem, parsed.data.note);
+    res.json(await getOrderPayment(id, ctx(req)));
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+const reasonSchema = z.object({ reason: z.string().trim().min(5, "Say why").max(900) });
+
+paymentsRouter.post("/orders/:id/hold", requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  const id = idParam(req.params.id);
+  if (!id) return res.status(400).json({ error: "Invalid order id" });
+  const parsed = reasonSchema.safeParse(req.body ?? {});
+  if (!parsed.success) return res.status(400).json({ error: "Say why the money is held", details: parsed.error.flatten().fieldErrors });
+  try {
+    await addAdminHold(id, req.userId!, parsed.data.reason);
+    res.json(await listHolds(id));
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+const liftSchema = z.object({ note: z.string().trim().min(3, "Say what you decided").max(900) });
+
+paymentsRouter.post("/holds/:id/lift", requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  const id = idParam(req.params.id);
+  if (!id) return res.status(400).json({ error: "Invalid hold id" });
+  const parsed = liftSchema.safeParse(req.body ?? {});
+  if (!parsed.success) return res.status(400).json({ error: "Say what you decided", details: parsed.error.flatten().fieldErrors });
+  try {
+    const { order_id } = await liftHold(id, req.userId!, parsed.data.note);
+    res.json(await listHolds(order_id));
   } catch (err) {
     fail(res, err);
   }

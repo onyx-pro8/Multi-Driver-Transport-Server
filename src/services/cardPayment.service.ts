@@ -7,6 +7,7 @@ import { quantityText } from "../utils/format";
 import { inTransaction, postLedger, type LedgerLine } from "./ledger.service";
 import { getMdtmsSettings } from "./mdtmsSettings.service";
 import { notifyOrderAudience, notifyUsers, orderLinkFor } from "./notification.service";
+import { reportBlockedReason } from "./orderHold.service";
 import { getPaymentSettings, platformFeeCents, publicSiteUrl } from "./paymentSettings.service";
 import { activePayees } from "./payoutAccount.service";
 import { addRefund, alertAdmins, refundRest, sendRefund } from "./refund.service";
@@ -621,6 +622,8 @@ export interface CardPaymentView {
   refunds: { amount: number; reason: string | null; status: "on_its_way" | "done" | "failed"; created_at: string }[];
   /** Only for the buyer, until the order is delivered. */
   delivery_code: string | null;
+  /** Only for the buyer: why they cannot report a problem now, or null when they can. */
+  report_blocked: string | null;
 }
 
 /** The card side of an order, or null when the order is not paid by card. */
@@ -655,6 +658,7 @@ export async function getCardPaymentView(orderId: number, viewer: "buyer" | "sel
       created_at: new Date(r.created_at).toISOString(),
     })),
     delivery_code: code?.rows[0] ? String(code.rows[0].code) : null,
+    report_blocked: viewer === "buyer" ? await reportBlockedReason(orderId) : null,
   };
 }
 

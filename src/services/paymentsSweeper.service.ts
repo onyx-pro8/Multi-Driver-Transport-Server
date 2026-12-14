@@ -1,6 +1,7 @@
 import { sweepCardPayments } from "./cardPayment.service";
 import { recheckPayoutAccounts, sendPayoutRuleNotices } from "./payoutAccount.service";
 import { sweepRefunds } from "./refund.service";
+import { sweepShares } from "./shares.service";
 import { sweepStripeEvents } from "./stripeEvents.service";
 
 /** The payment work that happens on its own. Each step does nothing while payments are off. */
@@ -10,6 +11,7 @@ const steps: [string, () => Promise<unknown>][] = [
   ["registration checks", () => recheckPayoutAccounts()],
   ["card payments", () => sweepCardPayments()],
   ["refunds", () => sweepRefunds()],
+  ["shares", () => sweepShares()],
 ];
 
 /** One problem never stops the other steps. */

@@ -11,6 +11,7 @@ import { getOrderById, syncLegacyOrderStatus, type OrderContext } from "./order.
 import { isPffPaymentMethod } from "../utils/paymentFlow";
 import { notifyOrderParticipants, createUserNotification } from "./notification.service";
 import { syncOrderTrackingFromSegments } from "./segment_tracking.service";
+import { noteProgress } from "./shares.service";
 
 export class OrderStatusError extends Error {
   status: number;
@@ -360,6 +361,7 @@ export async function markDelivered(orderId: number, actorId: number): Promise<v
   if (!closed.rowCount) return;
   await addStatusHistory(orderId, "DELIVERED", actorId);
   await syncLegacyOrderStatus(orderId, "DELIVERED");
+  await noteProgress(orderId);
   await notifyOrderParticipants({
     order_id: orderId,
     type: "delivered",

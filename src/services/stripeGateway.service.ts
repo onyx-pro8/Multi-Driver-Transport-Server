@@ -202,7 +202,7 @@ export interface StripeGateway {
     key: string;
   }): Promise<{ id: string }>;
   /** Finds a transfer made earlier for this allocation, for when the answer got lost. */
-  findTransfer(input: { order_id: number; account_id: string; allocation_id: number }): Promise<{ id: string } | null>;
+  findTransfer(input: { order_id: number; allocation_id: number }): Promise<{ id: string } | null>;
   reverseTransfer(input: { transfer_id: string; refund_line_id: number; amount_cents: number; key: string }): Promise<{ id: string }>;
 
   createRefund(input: { charge_id: string; refund_id: number; order_id: number; amount_cents: number; key: string }): Promise<RefundSnapshot>;
@@ -419,12 +419,7 @@ export function createStripeGateway(config: StripeConfig): StripeGateway {
 
     findTransfer: (input) =>
       call(async () => {
-        const list = stripe.transfers.list({
-          destination: input.account_id,
-          transfer_group: transferGroup(input.order_id),
-          limit: 100,
-        });
-        for await (const t of list) {
+        for await (const t of stripe.transfers.list({ transfer_group: transferGroup(input.order_id), limit: 100 })) {
           if (numberOrNull(t.metadata?.mdtms_allocation_id) === input.allocation_id) return { id: t.id };
         }
         return null;

@@ -10,6 +10,7 @@ import { unpaidCardReason } from "./cardPayment.service";
 import { addStatusHistory } from "./order_status.service";
 import { notifyOrderParticipants } from "./notification.service";
 import { syncLegacyOrderStatus, type OrderContext } from "./order.service";
+import { noteProgress } from "./shares.service";
 import { isPffPaymentMethod } from "../utils/paymentFlow";
 
 export class SegmentTrackingError extends Error {
@@ -537,6 +538,8 @@ export async function updateSegmentLegStatus(
   const historyLabel = `SEG${seg.segment_index + 1}:${legStatus}`;
   await addStatusHistory(seg.order_id, historyLabel, ctx.userId);
   await syncOrderTrackingFromSegments(seg.order_id);
+  // Taking over the package proves that the driver before did their part.
+  await noteProgress(seg.order_id);
 
   const phaseLabel =
     seg.leg_phase === "payment"

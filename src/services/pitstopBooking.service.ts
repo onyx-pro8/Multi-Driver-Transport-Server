@@ -5,8 +5,10 @@ import { getMdtmsSettings } from "./mdtmsSettings.service";
 import { createUserNotification, listAdminUserIds, notifyOrderAudience, notifyUsers } from "./notification.service";
 import type { OrderContext } from "./order.service";
 import { planRoute, sendPitstopTransferMessage } from "./driverInbox.service";
+import { holdForPitstop } from "./orderHold.service";
 import { isPayoutBlocked } from "./payoutAccount.service";
 import { productImageUrl } from "./product.service";
+import { noteProgress } from "./shares.service";
 
 /**
  * Pit-Stop handover (Draft: Pit-stop Storage & Transfer-points; design spec
@@ -529,6 +531,9 @@ export async function checkIn(
       .join(" · ")
   );
   const stored = await loadBooking(bookingId);
+  if (problem) await holdForPitstop(booking.order_id, `${problem}, found at check-in at ${booking.storage.name}`, ctx.userId);
+  // The Pit-Stop has the package: the driver who brought it did their part.
+  await noteProgress(booking.order_id);
   await sendReleaseCode(stored, code);
   await createUserNotification({
     user_id: booking.from_driver.id,
@@ -599,6 +604,7 @@ export async function release(bookingId: number, ctx: OrderContext, code: string
   } catch (err) {
     console.warn("[pitstop] could not move the next leg to in transit:", err instanceof Error ? err.message : err);
   }
+  await noteProgress(booking.order_id);
 
   const parties = await pool.query(`SELECT sender_user_id, receiver_user_id FROM orders WHERE id = $1`, [booking.order_id]);
   await notifyOrderAudience({
@@ -675,6 +681,9 @@ export async function reportProblem(
     note,
   ]);
   await logEvent(bookingId, "problem", ctx.userId, note ? `${label}: ${note}` : label);
+  if (input.kind === "damaged" || input.kind === "temperature") {
+    await holdForPitstop(booking.order_id, `${label} at ${booking.storage.name}${note ? `: ${note}` : ""}`, ctx.userId);
+  }
   const updated = await loadBooking(bookingId);
   await alertProblem(updated, label, note, ctx.userId);
   return updated;

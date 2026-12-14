@@ -21,6 +21,7 @@ import {
 } from "./order.service";
 import { ProductError, getProductById, holdStock, releaseStock, type Product } from "./product.service";
 import { applyDeliverySchedule } from "./sellerOrder.service";
+import { noteProgress } from "./shares.service";
 import { sendSzpNotice } from "./szpNotice.service";
 import { quantityText } from "../utils/format";
 
@@ -506,6 +507,7 @@ export async function finishCollection(order: OrderResponse, ctx: OrderContext):
     orderId,
     ctx.userId,
   ]);
+  await noteProgress(orderId);
   await notifyOrderAudience({
     order_id: orderId,
     type: "order_request",

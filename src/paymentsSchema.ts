@@ -124,6 +124,8 @@ async function ensureCardPayments(client: PoolClient): Promise<void> {
      WHERE status IN ('creating', 'open', 'paid');`
   );
   await client.query(`CREATE INDEX IF NOT EXISTS idx_card_payments_order ON card_payments (order_id);`);
+  // When MDTMS last looked whether somebody finished a job on this order.
+  await client.query(`ALTER TABLE card_payments ADD COLUMN IF NOT EXISTS shares_checked_at TIMESTAMPTZ;`);
 
   // One line per job: the goods, each driver's leg, each storage.
   await client.query(`
@@ -158,9 +160,30 @@ async function ensureCardPayments(client: PoolClient): Promise<void> {
       CHECK (unused_cents + refunded_cents <= amount_cents)
     );
   `);
+  // The Stripe account a share was sent to: people can open a new one later.
+  await client.query(`ALTER TABLE earning_allocations ADD COLUMN IF NOT EXISTS account_id TEXT;`);
   await client.query(`CREATE INDEX IF NOT EXISTS idx_earning_allocations_payee ON earning_allocations (payee_user_id, created_at DESC);`);
   await client.query(`CREATE INDEX IF NOT EXISTS idx_earning_allocations_order ON earning_allocations (order_id);`);
   await client.query(`CREATE INDEX IF NOT EXISTS idx_earning_allocations_open ON earning_allocations (eligible_at) WHERE status IN ('ready', 'releasing');`);
+
+  // Reasons not to release money yet. Without a share it stops the whole order. Only the System Admin lifts one.
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS order_holds (
+      id            SERIAL      PRIMARY KEY,
+      order_id      INTEGER     NOT NULL REFERENCES orders(id),
+      allocation_id INTEGER     REFERENCES earning_allocations(id),
+      kind          TEXT        NOT NULL CHECK (kind IN ('buyer', 'pitstop', 'dispute', 'admin', 'leg')),
+      reason        TEXT        NOT NULL,
+      reference     TEXT,
+      created_by    INTEGER     REFERENCES users(id) ON DELETE SET NULL,
+      created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      lifted_at     TIMESTAMPTZ,
+      lifted_by     INTEGER     REFERENCES users(id) ON DELETE SET NULL,
+      lift_note     TEXT
+    );
+  `);
+  await client.query(`CREATE INDEX IF NOT EXISTS idx_order_holds_open ON order_holds (order_id) WHERE lifted_at IS NULL;`);
+  await client.query(`CREATE UNIQUE INDEX IF NOT EXISTS idx_order_holds_reference ON order_holds (kind, reference) WHERE reference IS NOT NULL;`);
 
   // Money going back to the buyer's card.
   await client.query(`
