@@ -74,7 +74,7 @@ async function attentionItems(livemode: boolean): Promise<AttentionItem[]> {
        WHERE r.livemode = $1 AND ((r.status IN ('ready', 'sending') AND r.failures >= ${STUCK}) OR (r.status = 'failed' AND r.stripe_refund_id IS NOT NULL)) ORDER BY r.created_at`,
       (r) => ({
         title: `A refund for order #${r.order_id} ${r.status === "failed" ? "came back" : "is stuck"}`, link: order(r.order_id),
-        text: r.status === "failed" ? `The buyer's bank did not take ${cadText(Number(r.amount_cents))}. Pay the buyer another way.` : `${cadText(Number(r.amount_cents))}: ${r.error ?? "Stripe refuses it"}`,
+        text: r.status === "failed" ? `The buyer's bank did not take ${cadText(Number(r.amount_cents))}. Pay the buyer another way, then say so on the order's page.` : `${cadText(Number(r.amount_cents))}: ${r.error ?? "Stripe refuses it"}`,
       })
     ),
     find(

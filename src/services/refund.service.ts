@@ -1,6 +1,6 @@
 import type { PoolClient } from "pg";
 import { pool } from "../database";
-import { cadText } from "../models/payments.model";
+import { cadText, fromCents } from "../models/payments.model";
 import { inTransaction, orderTotal, postLedger, type LedgerLine } from "./ledger.service";
 import { notifyOrderAudience, notifyUsers, orderLinkFor } from "./notification.service";
 import { StripeCallError, getStripeGateway, isLiveMode, requireStripe, type RefundSnapshot } from "./stripeGateway.service";
@@ -26,6 +26,9 @@ const ALERT_AFTER = 3;
 const disputedSql = (payment: string, outcome: "IS NULL" | "= 'lost'") =>
   `EXISTS (SELECT 1 FROM payment_disputes d WHERE d.card_payment_id = ${payment} AND d.outcome ${outcome})`;
 
+/** SQL: money the buyer got, gets, or is still owed. Only a refund that was dropped for a dispute does not count. */
+export const countsSql = (refund: string) => `NOT (${refund}.status = 'failed' AND ${refund}.stripe_refund_id IS NULL)`;
+
 type Db = Pick<PoolClient, "query">;
 
 export interface NewRefund {
@@ -45,7 +48,7 @@ export interface NewRefund {
 export async function addRefund(db: Db, input: NewRefund): Promise<number> {
   const payment = await db.query(
     `SELECT p.order_id, p.livemode, p.amount_cents,
-            (SELECT COALESCE(SUM(r.amount_cents), 0) FROM refunds r WHERE r.card_payment_id = p.id AND r.status <> 'failed')::int AS going_back
+            (SELECT COALESCE(SUM(r.amount_cents), 0) FROM refunds r WHERE r.card_payment_id = p.id AND ${countsSql("r")})::int AS going_back
      FROM card_payments p WHERE p.id = $1 FOR UPDATE OF p`,
     [input.card_payment_id]
   );
@@ -167,7 +170,7 @@ async function recordRefund(id: number, snapshot: RefundSnapshot): Promise<void>
     const row = found.rows[0];
     const was = String(row.status) as RefundStatus;
     const next: RefundStatus = snapshot.status === "succeeded" ? "done" : snapshot.status === "failed" ? "failed" : "sent";
-    if (was === next && row.stripe_refund_id === snapshot.id) return null;
+    if (row.paid_otherwise || (was === next && row.stripe_refund_id === snapshot.id)) return null;
     const base = { livemode: Boolean(row.livemode), order_id: Number(row.order_id) };
     const amount = Number(row.amount_cents);
     await postLedger(client, {
@@ -196,23 +199,47 @@ async function recordRefund(id: number, snapshot: RefundSnapshot): Promise<void>
     await alertAdmins(
       order_id,
       `A refund for order #${order_id} failed`,
-      `The buyer's bank did not take ${cadText(amount)} back. The money is in the Stripe balance again: pay the buyer another way.`
+      `The buyer's bank did not take ${cadText(amount)} back. The money is in the Stripe balance again: pay the buyer another way, then say so on the order's page.`
     );
+    await tellBuyer(order_id, `Your bank did not take ${cadText(amount)} back`, `Order #${order_id}: the System Admin will pay you another way and may contact you.`);
   } else if (was !== "sent") {
-    const order = await pool.query(`SELECT receiver_user_id FROM orders WHERE id = $1`, [order_id]);
-    await notifyUsers({
-      user_ids: [Number(order.rows[0].receiver_user_id)],
-      order_id,
-      type: "payment",
-      title: `${cadText(amount)} is on its way back to your card`,
-      body: `Order #${order_id}: ${changed.reason || "your payment was refunded"}. Your bank can take 5 to 10 working days to show it.`,
-      link: orderLinkFor("buyer", order_id),
-    });
+    await tellBuyer(
+      order_id, `${cadText(amount)} is on its way back to your card`,
+      `Order #${order_id}: ${changed.reason || "your payment was refunded"}. Your bank can take 5 to 10 working days to show it.`
+    );
   }
 }
 
+export async function tellBuyer(orderId: number, title: string, body: string): Promise<void> {
+  const order = await pool.query(`SELECT receiver_user_id FROM orders WHERE id = $1`, [orderId]);
+  await notifyUsers({ user_ids: [Number(order.rows[0].receiver_user_id)], order_id: orderId, type: "payment", title, body, link: orderLinkFor("buyer", orderId) });
+}
+
+export interface RefundView {
+  id: number;
+  amount: number;
+  reason: string | null;
+  status: "on_its_way" | "done" | "failed";
+  /** What happened when the bank did not take it. */
+  note: string | null;
+  created_at: string;
+}
+
+/** Everything that goes or went back to the buyer of an order. */
+export async function listRefunds(orderId: number): Promise<RefundView[]> {
+  const result = await pool.query(`SELECT * FROM refunds r WHERE r.order_id = $1 AND ${countsSql("r")} ORDER BY r.id`, [orderId]);
+  return result.rows.map((r) => ({
+    id: Number(r.id),
+    amount: fromCents(Number(r.amount_cents)),
+    reason: r.reason ?? null,
+    status: r.status === "done" || r.status === "failed" ? r.status : "on_its_way",
+    note: r.paid_otherwise ? `Paid another way: ${r.paid_otherwise}` : r.status === "failed" ? "The bank did not take it. The System Admin pays it another way." : null,
+    created_at: new Date(r.created_at).toISOString(),
+  }));
+}
+
 /** An order counts as refunded when all of its payment went back. */
-async function updateOrderAfterRefund(client: Db, cardPaymentId: number): Promise<void> {
+export async function updateOrderAfterRefund(client: Db, cardPaymentId: number): Promise<void> {
   const result = await client.query(
     `UPDATE card_payments p
      SET refunded_cents = (SELECT COALESCE(SUM(r.amount_cents), 0) FROM refunds r WHERE r.card_payment_id = p.id AND r.status IN ('sent', 'done')),
@@ -232,7 +259,7 @@ async function updateOrderAfterRefund(client: Db, cardPaymentId: number): Promis
   );
   await client.query(
     `INSERT INTO order_payment_events (order_id, kind, old_value, new_value, note) VALUES ($1, 'status', $2, $3, $4)`,
-    [p.order_id, was, next, next === "refunded" ? "Sent back to the buyer's card" : "The refund did not arrive"]
+    [p.order_id, was, next, next === "refunded" ? "Given back to the buyer" : "The refund did not arrive"]
   );
 }
 

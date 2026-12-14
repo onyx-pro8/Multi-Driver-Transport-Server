@@ -26,6 +26,8 @@ export const LEDGER_ACCOUNTS = {
   storage_held: "Storage paid in advance",
   /** Owed to buyers: refunds not yet sent. */
   refunds_payable: "Refunds to send",
+  /** Refunds the platform paid from its own bank, after the buyer's bank had sent them back. */
+  paid_outside: "Paid by the platform outside Stripe",
   platform_revenue: "Platform income",
   stripe_fees: "Stripe's fees",
   /** Refunds the platform paid out of its own pocket. */

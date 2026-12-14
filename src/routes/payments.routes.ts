@@ -6,7 +6,7 @@ import { PAYMENT_CURRENCY } from "../models/payments.model";
 import { checkOrderPayment, startCardPayment } from "../services/cardPayment.service";
 import { closeWithDeliveryCode, renewDeliveryCode } from "../services/deliveryCode.service";
 import { getEarnings } from "../services/earnings.service";
-import { decideMoney, getOrderMoney, letThemKeep } from "../services/moneyDecision.service";
+import { decideMoney, getOrderMoney, letThemKeep, paidOtherwise } from "../services/moneyDecision.service";
 import { BUYER_PROBLEMS, addAdminHold, liftHold, reportBuyerProblem, type BuyerProblem } from "../services/orderHold.service";
 import { changePaymentType, getOrderPayment, setPaymentStatus } from "../services/payment.service";
 import { cardPaymentsOn, getPaymentSettings } from "../services/paymentSettings.service";
@@ -200,6 +200,22 @@ paymentsRouter.post("/deductions/:id/keep", requireAdmin, async (req: Authentica
   if (!id) return res.status(400).json({ error: "Invalid number" });
   try {
     const { order_id } = await letThemKeep(id, req.userId!);
+    res.json(await getOrderMoney(order_id));
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+const howSchema = z.object({ how: z.string().trim().min(3, "Say how you paid").max(500) });
+
+/** The buyer's bank sent a refund back, and the admin has paid the buyer another way. */
+paymentsRouter.post("/refunds/:id/paid", requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  const id = idParam(req.params.id);
+  if (!id) return res.status(400).json({ error: "Invalid number" });
+  const parsed = howSchema.safeParse(req.body ?? {});
+  if (!parsed.success) return res.status(400).json({ error: "Say how you paid the buyer", details: parsed.error.flatten().fieldErrors });
+  try {
+    const { order_id } = await paidOtherwise(id, req.userId!, parsed.data.how);
     res.json(await getOrderMoney(order_id));
   } catch (err) {
     fail(res, err);

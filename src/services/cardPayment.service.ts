@@ -10,7 +10,7 @@ import { notifyOrderAudience, notifyUsers, orderLinkFor } from "./notification.s
 import { reportBlockedReason } from "./orderHold.service";
 import { getPaymentSettings, platformFeeCents, publicSiteUrl } from "./paymentSettings.service";
 import { activePayees } from "./payoutAccount.service";
-import { addRefund, alertAdmins, refundRest, sendRefund } from "./refund.service";
+import { addRefund, alertAdmins, listRefunds, refundRest, sendRefund, type RefundView } from "./refund.service";
 import { StripeCallError, getStripeGateway, isLiveMode, requireStripe, type StripeMode } from "./stripeGateway.service";
 import { sendSzpNotice } from "./szpNotice.service";
 
@@ -619,7 +619,7 @@ export interface CardPaymentView {
   lines: { kind: BillLine["kind"]; label: string; amount: number }[];
   total: number | null;
   paid_at: string | null;
-  refunds: { amount: number; reason: string | null; status: "on_its_way" | "done" | "failed"; created_at: string }[];
+  refunds: RefundView[];
   /** Only for the buyer, until the order is delivered. */
   delivery_code: string | null;
   /** Only for the buyer: why they cannot report a problem now, or null when they can. */
@@ -637,9 +637,6 @@ export async function getCardPaymentView(orderId: number, viewer: "buyer" | "sel
   const bill = paid ? { lines: paid.lines, total_cents: paid.amount_cents, problem: null } : await buildBill(pool, order);
   const known = paid != null || reason == null;
   const own = viewer === "seller" ? bill.lines.filter((l) => l.kind === "goods") : known ? bill.lines : bill.lines.filter((l) => l.kind === "goods");
-  const refunds = viewer === "seller"
-    ? { rows: [] }
-    : await pool.query(`SELECT amount_cents, reason, status, created_at FROM refunds WHERE order_id = $1 ORDER BY id`, [orderId]);
   const open = !CLOSED.has(order.tracking_status) && !order.deleted;
   const code = viewer === "buyer" && order.payment_status === "paid" && open
     ? await pool.query(`SELECT code FROM delivery_codes WHERE order_id = $1 AND used_at IS NULL`, [orderId])
@@ -651,12 +648,7 @@ export async function getCardPaymentView(orderId: number, viewer: "buyer" | "sel
     lines: own.map((l) => ({ kind: l.kind, label: l.label, amount: fromCents(l.cents) })),
     total: viewer !== "seller" && known ? fromCents(bill.total_cents) : null,
     paid_at: paid?.paid_at ? new Date(paid.paid_at).toISOString() : null,
-    refunds: refunds.rows.map((r) => ({
-      amount: fromCents(Number(r.amount_cents)),
-      reason: r.reason ?? null,
-      status: r.status === "done" ? "done" : r.status === "failed" ? "failed" : "on_its_way",
-      created_at: new Date(r.created_at).toISOString(),
-    })),
+    refunds: viewer === "seller" ? [] : await listRefunds(orderId),
     delivery_code: code?.rows[0] ? String(code.rows[0].code) : null,
     report_blocked: viewer === "buyer" ? await reportBlockedReason(orderId) : null,
   };

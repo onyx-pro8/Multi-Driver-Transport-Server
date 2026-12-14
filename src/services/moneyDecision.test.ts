@@ -10,7 +10,7 @@ import { updateSegmentLegStatus } from "./segment_tracking.service";
 import { getCardPaymentView } from "./cardPayment.service";
 import { sweepDisputes } from "./dispute.service";
 import { payeeBalances } from "./ledger.service";
-import { decideMoney, getOrderMoney, letThemKeep, sweepDeductions, type OrderMoney } from "./moneyDecision.service";
+import { decideMoney, getOrderMoney, letThemKeep, paidOtherwise, sweepDeductions, type OrderMoney } from "./moneyDecision.service";
 import { reportBuyerProblem } from "./orderHold.service";
 import { runWeeklyPayouts, withdraw } from "./payout.service";
 import { hashPassword } from "./password.service";
@@ -335,6 +335,33 @@ test("a refund made on Stripe's website is written down and stops the rest", { s
   await decide(id, [[goods, 80], [leg1, 18], [leg2, 14]], "Nobody delivered anything");
   assert.deepEqual(await statuses(id), ["closed", "closed", "closed", "closed"]);
   assert.equal((await look(id)).platform.lost, 11.2, "the platform's own fee");
+  await assertBooksMatch(stripe);
+});
+
+test("a refund the buyer's bank sends back is paid another way, once", { skip: needsDatabase }, async () => {
+  const id = await delivered(stripe, m);
+  const [goods] = await ids(id);
+  await decide(id, [[goods, 10]]);
+  const sent = await pool.query(`SELECT id, stripe_refund_id FROM refunds WHERE order_id = $1 AND kind = 'decision'`, [id]);
+  const refund = Number(sent.rows[0].id);
+  await assert.rejects(paidOtherwise(refund, m.admin, "By e-transfer"), /does not wait/);
+  stripe.finishRefund(String(sent.rows[0].stripe_refund_id), "failed");
+  await deliverMessages(stripe);
+  const before = await look(id);
+  assert.deepEqual(before.refunds.map((r) => [r.amount, r.status, r.note != null]), [[18, "done", false], [10, "failed", true]]);
+  assert.ok((await noticesOf(m.buyer)).includes("Your bank did not take CA$10.00 back"));
+  // Still owed to the buyer, so the same money is not taken from anybody a second time.
+  assert.deepEqual([before.limit, before.refunded, (await orderBooks(id)).refunds_payable], [113.2, 18, -1000]);
+
+  await paidOtherwise(refund, m.admin, "By e-transfer on Monday");
+  await assert.rejects(paidOtherwise(refund, m.admin, "By e-transfer on Monday"), /does not wait/);
+  stripe.emit("refund.failed", stripe.refunds.get(String(sent.rows[0].stripe_refund_id))!);
+  await deliverMessages(stripe);
+  const after = await look(id);
+  assert.deepEqual([after.limit, after.refunded, after.refunds[1].status, after.refunds[1].note], [113.2, 28, "done", "Paid another way: By e-transfer on Monday"]);
+  const books = await orderBooks(id);
+  assert.deepEqual([books.refunds_payable, books.paid_outside], [undefined, -1000]);
+  assert.ok((await noticesOf(m.buyer)).includes("CA$10.00 was paid to you another way"));
   await assertBooksMatch(stripe);
 });
 

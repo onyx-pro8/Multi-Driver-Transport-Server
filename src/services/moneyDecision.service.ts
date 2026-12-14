@@ -6,7 +6,7 @@ import { disputeReasonText } from "./dispute.service";
 import { inTransaction, orderTotal, payeeBalances, postLedger, type LedgerAccount, type LedgerLine } from "./ledger.service";
 import { notifyUsers } from "./notification.service";
 import { listHolds, tellLifted, type OrderHold } from "./orderHold.service";
-import { addRefund, alertAdmins, sendRefund } from "./refund.service";
+import { addRefund, alertAdmins, countsSql, listRefunds, sendRefund, tellBuyer, updateOrderAfterRefund, type RefundView } from "./refund.service";
 import { StripeCallError, getStripeGateway, isLiveMode, requireStripe, type StripeMode } from "./stripeGateway.service";
 
 /**
@@ -97,6 +97,7 @@ export interface OrderMoney {
   /** The money waits for a decision because of this. */
   waiting_for: "cancelled" | "dispute" | "hold" | null;
   taken: TakenMoney[];
+  refunds: RefundView[];
   disputes: DisputeMoney[];
   holds: OrderHold[];
 }
@@ -159,7 +160,7 @@ async function loadMoney(db: Db, orderId: number, lock: boolean): Promise<Money 
   });
   const facts = (
     await db.query(
-      `SELECT (SELECT COALESCE(SUM(amount_cents), 0) FROM refunds WHERE card_payment_id = $1 AND status <> 'failed')::int AS going_back,
+      `SELECT (SELECT COALESCE(SUM(amount_cents), 0) FROM refunds r WHERE r.card_payment_id = $1 AND ${countsSql("r")})::int AS going_back,
               EXISTS (SELECT 1 FROM refunds WHERE card_payment_id = $1 AND kind = 'storage') AS storage_back,
               (SELECT COALESCE(outcome, 'open') FROM payment_disputes WHERE card_payment_id = $1 AND outcome IS DISTINCT FROM 'won' LIMIT 1) AS dispute`,
       [payment.id]
@@ -207,13 +208,14 @@ export async function getOrderMoney(orderId: number): Promise<OrderMoney | null>
   const money = await loadMoney(pool, orderId, false);
   if (!money) return null;
   const { payment } = money;
-  const [taken, disputes, holds] = await Promise.all([
+  const [taken, refunds, disputes, holds] = await Promise.all([
     pool.query(
       `SELECT d.*, a.label, COALESCE(NULLIF(u.company_name, ''), u.full_name) AS person
        FROM deductions d LEFT JOIN earning_allocations a ON a.id = d.allocation_id LEFT JOIN users u ON u.id = a.payee_user_id
        WHERE d.order_id = $1 AND d.livemode = $2 ORDER BY d.id`,
       [orderId, payment.livemode]
     ),
+    listRefunds(orderId),
     pool.query(`SELECT * FROM payment_disputes WHERE card_payment_id = $1 ORDER BY id`, [payment.id]),
     listHolds(orderId),
   ]);
@@ -258,6 +260,7 @@ export async function getOrderMoney(orderId: number): Promise<OrderMoney | null>
       source: r.source as TakenMoney["source"], status: r.status === "done" ? "done" : r.status === "given_up" ? "given_up" : "taking",
       problem: r.status === "ready" && r.error ? String(r.error) : null, reason: String(r.reason), created_at: new Date(r.created_at).toISOString(),
     })),
+    refunds,
     disputes: disputes.rows.map((r) => ({
       id: Number(r.id), amount: fromCents(Number(r.amount_cents)), reason: disputeReasonText(r.reason), outcome: r.outcome ?? null,
       answer_by: r.answer_by ? new Date(r.answer_by).toISOString() : null, reference: String(r.stripe_dispute_id), created_at: new Date(r.created_at).toISOString(),
@@ -595,6 +598,34 @@ export async function letThemKeep(id: number, adminId: number): Promise<{ order_
     title: `You keep ${cadText(kept.cents)} for order #${kept.order_id}`, body: "The System Admin no longer takes it back. You can withdraw it.",
   });
   return { order_id: kept.order_id };
+}
+
+/** The buyer's bank did not take a refund, and the System Admin has paid the buyer another way. */
+export async function paidOtherwise(refundId: number, adminId: number, how: string): Promise<{ order_id: number }> {
+  const paid = await inTransaction(async (client) => {
+    await client.query(`SELECT o.id FROM orders o JOIN refunds r ON r.order_id = o.id WHERE r.id = $1 FOR UPDATE OF o`, [refundId]);
+    const saved = await client.query(
+      `UPDATE refunds SET status = 'done', paid_otherwise = $2, done_at = NOW(), updated_at = NOW()
+       WHERE id = $1 AND livemode = $3 AND status = 'failed' AND stripe_refund_id IS NOT NULL RETURNING *`,
+      [refundId, how.trim().slice(0, 500), isLiveMode()]
+    );
+    const row = saved.rows[0];
+    if (!row) throw new MoneyDecisionError("This refund does not wait for another way to pay");
+    const orderId = Number(row.order_id);
+    const cents = Number(row.amount_cents);
+    await postLedger(client, {
+      reference: `refund-outside:${refundId}`, kind: "refund_outside", livemode: Boolean(row.livemode), order_id: orderId, note: how,
+      lines: [{ account: "refunds_payable", amount_cents: cents }, { account: "paid_outside", amount_cents: -cents }],
+    });
+    await updateOrderAfterRefund(client, Number(row.card_payment_id));
+    await logAdminAction(
+      { adminId, targetType: "order", targetId: orderId, action: "money.paid_otherwise", summary: `Order #${orderId}: ${cadText(cents)} paid to the buyer another way. ${how}` },
+      client
+    );
+    return { order_id: orderId, cents };
+  });
+  await tellBuyer(paid.order_id, `${cadText(paid.cents)} was paid to you another way`, `Order #${paid.order_id}: ${how}`);
+  return { order_id: paid.order_id };
 }
 
 /** Money that Stripe did not give back at once. */

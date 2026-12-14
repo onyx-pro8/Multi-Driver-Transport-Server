@@ -210,6 +210,8 @@ async function ensureCardPayments(client: PoolClient): Promise<void> {
       done_at          TIMESTAMPTZ
     );
   `);
+  // How the System Admin paid the buyer after the bank had sent the refund back.
+  await client.query(`ALTER TABLE refunds ADD COLUMN IF NOT EXISTS paid_otherwise TEXT;`);
   await client.query(`CREATE INDEX IF NOT EXISTS idx_refunds_order ON refunds (order_id);`);
   await client.query(`CREATE INDEX IF NOT EXISTS idx_refunds_open ON refunds (try_at) WHERE status IN ('collecting', 'ready', 'sending');`);
 
