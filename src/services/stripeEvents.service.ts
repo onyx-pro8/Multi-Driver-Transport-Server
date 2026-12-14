@@ -74,46 +74,54 @@ export async function sweepStripeEvents(limit = 25): Promise<number> {
   return due.rows.length;
 }
 
+type Handler = (event: StripeEventInfo) => Promise<unknown>;
+
+const payment: Handler = async ({ object_id }) => object_id && checkPaymentBySession(object_id);
+const refund: Handler = async ({ object_id }) => object_id && syncAnyRefund(object_id);
+const dispute: Handler = async ({ object_id }) => object_id && syncDispute(object_id);
+const payoutAccount: Handler = async ({ account, object_id }) => {
+  const id = account ?? object_id;
+  if (id) await syncPayoutAccount(id);
+};
+// Without an account it is the platform's own payout to its bank.
+const payout: Handler = async ({ account, object_id }) => account && object_id && syncPayout(account, object_id);
+
+/**
+ * The messages MDTMS listens to, by the webhook endpoint at Stripe that has to
+ * send them: one for events on the platform's own account, one for events on
+ * connected accounts. The Setup page shows the System Admin these names.
+ */
+export const STRIPE_EVENTS: Record<"account" | "connect", Record<string, Handler>> = {
+  account: {
+    "checkout.session.completed": payment,
+    "checkout.session.async_payment_succeeded": payment,
+    "checkout.session.async_payment_failed": payment,
+    "checkout.session.expired": payment,
+    "refund.created": refund,
+    "refund.updated": refund,
+    "refund.failed": refund,
+    "charge.dispute.created": dispute,
+    "charge.dispute.updated": dispute,
+    "charge.dispute.closed": dispute,
+    "charge.dispute.funds_withdrawn": dispute,
+    "charge.dispute.funds_reinstated": dispute,
+  },
+  connect: {
+    "account.updated": payoutAccount,
+    "account.external_account.created": payoutAccount,
+    "account.external_account.updated": payoutAccount,
+    "account.external_account.deleted": payoutAccount,
+    "account.application.deauthorized": async ({ account }) => account && closePayoutAccount(account),
+    "payout.created": payout,
+    "payout.updated": payout,
+    "payout.paid": payout,
+    "payout.failed": payout,
+    "payout.canceled": payout,
+  },
+};
+
+const HANDLERS = new Map(Object.values(STRIPE_EVENTS).flatMap((events) => Object.entries(events)));
+
 async function handle(event: StripeEventInfo): Promise<void> {
-  switch (event.type) {
-    case "account.updated":
-    case "account.external_account.created":
-    case "account.external_account.updated":
-    case "account.external_account.deleted": {
-      const id = event.account ?? event.object_id;
-      if (id) await syncPayoutAccount(id);
-      return;
-    }
-    case "account.application.deauthorized":
-      if (event.account) await closePayoutAccount(event.account);
-      return;
-    case "checkout.session.completed":
-    case "checkout.session.async_payment_succeeded":
-    case "checkout.session.async_payment_failed":
-    case "checkout.session.expired":
-      if (event.object_id) await checkPaymentBySession(event.object_id);
-      return;
-    case "refund.created":
-    case "refund.updated":
-    case "refund.failed":
-      if (event.object_id) await syncAnyRefund(event.object_id);
-      return;
-    case "charge.dispute.created":
-    case "charge.dispute.updated":
-    case "charge.dispute.closed":
-    case "charge.dispute.funds_withdrawn":
-    case "charge.dispute.funds_reinstated":
-      if (event.object_id) await syncDispute(event.object_id);
-      return;
-    case "payout.created":
-    case "payout.updated":
-    case "payout.paid":
-    case "payout.failed":
-    case "payout.canceled":
-      // Without an account it is the platform's own payout to its bank.
-      if (event.account && event.object_id) await syncPayout(event.account, event.object_id);
-      return;
-    default:
-      return;
-  }
+  await HANDLERS.get(event.type)?.(event);
 }

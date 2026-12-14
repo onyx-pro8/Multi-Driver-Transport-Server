@@ -10,6 +10,7 @@ import {
   getPaymentSettings,
   updatePaymentSettings,
 } from "../services/paymentSettings.service";
+import { STRIPE_EVENTS } from "../services/stripeEvents.service";
 
 const LABELS: Record<Exclude<keyof PaymentSettings, "payouts_required_since" | "default_currency">, string> = {
   payouts_required: "payout registration",
@@ -40,7 +41,9 @@ paymentSettingsRouter.get("/", async (_req: AuthenticatedRequest, res: Response)
 
 paymentSettingsRouter.get("/connection", async (_req: AuthenticatedRequest, res: Response) => {
   try {
-    res.json(await checkStripeConnection());
+    // With what to choose for each of the two webhook endpoints at Stripe.
+    const webhook_events = { account: Object.keys(STRIPE_EVENTS.account), connect: Object.keys(STRIPE_EVENTS.connect) };
+    res.json({ ...(await checkStripeConnection()), webhook_events });
   } catch (err) {
     console.error("[payments] connection check failed:", err);
     res.status(500).json({ error: "Could not check the Stripe connection" });

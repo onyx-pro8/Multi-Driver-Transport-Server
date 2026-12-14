@@ -41,6 +41,7 @@ const LIMIT = 20;
 /** After this many refusals by Stripe something is stuck: the System Admin was told once, and it stays on the list. */
 const STUCK = 3;
 const PEOPLE = "/admin/payments?tab=people";
+const SETUP = "/admin/payments?tab=setup";
 
 /** Everything somebody has to look at, the most urgent kind first. */
 async function attentionItems(livemode: boolean): Promise<AttentionItem[]> {
@@ -109,7 +110,7 @@ async function attentionItems(livemode: boolean): Promise<AttentionItem[]> {
     find(
       `SELECT COUNT(*)::int AS n, MIN(received_at) AS since, MAX(error) AS error FROM stripe_events WHERE livemode = $1 AND status = 'failed' AND attempts >= ${MAX_ATTEMPTS} HAVING COUNT(*) > 0`,
       (r) => ({
-        title: `${r.n} ${r.n === 1 ? "message" : "messages"} from Stripe could not be handled`, link: "/admin/settings",
+        title: `${r.n} ${r.n === 1 ? "message" : "messages"} from Stripe could not be handled`, link: SETUP,
         text: `Tell the people who look after the MDTMS server: ${r.error ?? "no reason was saved"}`,
       })
     ),
