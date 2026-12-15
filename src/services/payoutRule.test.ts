@@ -78,6 +78,7 @@ test("sellers: limited offer, no delivery orders, and back to normal once regist
   assert.deepEqual(listing.delivery_options, ["mdtms", "pickup"]);
   assert.deepEqual(listing.offer, { delivery_options: ["pickup"], payment_methods: ["cash"], limited: true, card: false });
   assert.match(broadcastText(listing), /Pick up from the seller/);
+  assert.ok(broadcastText(listing).includes(`Sold by ${listing.seller_company || listing.seller_name}`));
   assert.equal((await getProductPreview(both)).available, true);
   await assert.rejects(setProductStatus(deliveryOnly, { userId: m.seller, isAdmin: false }, "publish"), /cannot order this item yet/);
   await assert.rejects(placeOrder(m, both, { pay: "cod" }), /only offers pick-up/);

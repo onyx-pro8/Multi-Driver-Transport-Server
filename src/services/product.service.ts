@@ -699,7 +699,10 @@ export function broadcastText(product: Product): string {
     : "";
   const delivery = product.offer.delivery_options.includes("mdtms") ? "Delivered by MDTMS drivers" : "Pick up from the seller";
   const facts = [price, stock, prep, delivery].filter(Boolean).join(" · ");
-  return [product.description.trim(), facts].join("\n\n").slice(0, 2000);
+  // The company, or the person when there is none, so buyers know who sells it.
+  const seller = (product.seller_company || product.seller_name).trim();
+  const details = [seller ? `Sold by ${seller}` : "", facts].filter(Boolean).join("\n");
+  return [product.description.trim(), details].filter(Boolean).join("\n\n").slice(0, 2000);
 }
 
 export interface BroadcastResult {
