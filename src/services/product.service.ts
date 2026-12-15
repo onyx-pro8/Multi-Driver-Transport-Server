@@ -12,6 +12,7 @@ import {
   type ProductUnit,
   type Temperature,
   type TimeSlot,
+  normalizeOfferSlots,
 } from "../models/mdtms.model";
 import { userHasRole } from "./participants.service";
 import { PAYMENT_CURRENCY } from "../models/payments.model";
@@ -53,7 +54,10 @@ export interface ProductInput {
   stock_qty?: number;
   min_qty?: number;
   harvest_date?: string | null;
+  /** Older pages send one slot; it becomes the list. */
   harvest_slot?: TimeSlot;
+  /** The slots the seller offers; the buyer picks one of them. */
+  time_slots?: TimeSlot[];
   pickup_address?: string;
   pickup_lat?: number | null;
   pickup_lng?: number | null;
@@ -124,6 +128,7 @@ export interface Product {
   min_qty: number;
   harvest_date: string | null;
   harvest_slot: TimeSlot;
+  time_slots: TimeSlot[];
   pickup_address: string;
   pickup_lat: number | null;
   pickup_lng: number | null;
@@ -164,6 +169,7 @@ export interface ProductPreview {
   seller_name: string;
   harvest_date: string | null;
   harvest_slot: TimeSlot;
+  time_slots: TimeSlot[];
   images: ProductImage[];
   image_url: string | null;
   available: boolean;
@@ -290,6 +296,7 @@ function rowToProduct(row: Record<string, unknown>, images: ProductImage[]): Pro
     min_qty: num(row.min_qty) ?? 1,
     harvest_date: dateOnly(row.harvest_date),
     harvest_slot: String(row.harvest_slot ?? "anytime") as TimeSlot,
+    time_slots: normalizeOfferSlots(Array.isArray(row.time_slots) ? row.time_slots : [row.harvest_slot]),
     pickup_address: String(row.pickup_address ?? ""),
     pickup_lat: num(row.pickup_lat),
     pickup_lng: num(row.pickup_lng),
@@ -368,6 +375,7 @@ export async function getProductPreview(id: number): Promise<ProductPreview> {
     seller_name: product.seller_company || product.seller_name,
     harvest_date: product.harvest_date,
     harvest_slot: product.harvest_slot,
+    time_slots: product.time_slots,
     images: product.images,
     image_url: product.image_url,
     available: product.status === "published" && product.stock_qty > 0 && product.offer.delivery_options.length > 0,
@@ -435,6 +443,7 @@ const COLUMNS: (keyof ProductInput)[] = [
   "min_qty",
   "harvest_date",
   "harvest_slot",
+  "time_slots",
   "pickup_address",
   "pickup_lat",
   "pickup_lng",
@@ -452,6 +461,14 @@ function columnValue(key: keyof ProductInput, value: unknown): unknown {
   }
   if (key === "currency") return String(value ?? "USD").toUpperCase();
   return value;
+}
+
+/** The seller's time slots, from the list or from the one slot an older page sent. */
+function withSlots(input: ProductInput): ProductInput {
+  const sent = input.time_slots ?? (input.harvest_slot ? [input.harvest_slot] : undefined);
+  if (!sent) return input;
+  const time_slots = normalizeOfferSlots(sent);
+  return { ...input, time_slots, harvest_slot: time_slots.length === 1 ? time_slots[0] : "anytime" };
 }
 
 /** Driver-carried payments only make sense when drivers deliver. */
@@ -472,7 +489,7 @@ export async function createProduct(sellerId: number, input: ProductInput): Prom
     throw new ProductError("Add the Seller role to your account to post items", 403);
   }
   checkPaymentsFitDelivery(input.delivery_options ?? ["mdtms"], input.payment_methods ?? ["cod"]);
-  const product: ProductInput = { ...input, currency: input.currency ?? (await getPaymentSettings()).default_currency };
+  const product: ProductInput = { ...withSlots(input), currency: input.currency ?? (await getPaymentSettings()).default_currency };
   const keys = COLUMNS.filter((k) => product[k] !== undefined);
   const cols = ["seller_user_id", ...keys];
   const values = [sellerId, ...keys.map((k) => columnValue(k, product[k]))];
@@ -486,7 +503,8 @@ export async function createProduct(sellerId: number, input: ProductInput): Prom
   return (await getProductById(Number(result.rows[0].id)))!;
 }
 
-export async function updateProduct(id: number, viewer: Viewer, input: ProductInput): Promise<Product> {
+export async function updateProduct(id: number, viewer: Viewer, sent: ProductInput): Promise<Product> {
+  const input = withSlots(sent);
   const existing = await requireOwned(id, viewer);
   if (existing.removed) throw new ProductError("This listing was removed", 409);
   checkPaymentsFitDelivery(
@@ -676,11 +694,11 @@ const UNIT_LABEL: Record<ProductUnit, string> = { kg: "kg", lb: "lb", each: "eac
 export function broadcastText(product: Product): string {
   const price = product.price != null ? `${product.currency} ${product.price.toFixed(2)} per ${UNIT_LABEL[product.unit]}` : "";
   const stock = `${product.stock_qty} ${UNIT_LABEL[product.unit]} available`;
-  const harvest = product.harvest_date
-    ? `Harvest ${product.harvest_date}${product.harvest_slot !== "anytime" ? ` (${product.harvest_slot})` : ""}`
+  const prep = product.harvest_date
+    ? `Prep date ${product.harvest_date}${product.time_slots.includes("anytime") ? "" : ` (${product.time_slots.join(", ")})`}`
     : "";
   const delivery = product.offer.delivery_options.includes("mdtms") ? "Delivered by MDTMS drivers" : "Pick up from the seller";
-  const facts = [price, stock, harvest, delivery].filter(Boolean).join(" · ");
+  const facts = [price, stock, prep, delivery].filter(Boolean).join(" · ");
   return [product.description.trim(), facts].join("\n\n").slice(0, 2000);
 }
 

@@ -108,6 +108,7 @@ const productSchema = z.object({
   min_qty: z.number().positive().max(1_000_000).optional(),
   harvest_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD").nullable().optional(),
   harvest_slot: z.enum(TIME_SLOTS).optional(),
+  time_slots: z.array(z.enum(TIME_SLOTS)).min(1, "Choose at least one time slot").max(TIME_SLOTS.length).optional(),
   pickup_address: z.string().trim().max(300).optional(),
   pickup_lat: z.number().min(-90).max(90).nullable().optional(),
   pickup_lng: z.number().min(-180).max(180).nullable().optional(),

@@ -87,6 +87,19 @@ export function slotsOverlap(a: readonly TimeSlot[], b: readonly TimeSlot[]): bo
   return a.some((slot) => b.includes(slot));
 }
 
+/** A seller's time slots as stored: "anytime" alone covers the whole day, otherwise the clock slots in day order. */
+export function normalizeOfferSlots(slots: readonly unknown[]): TimeSlot[] {
+  if (slots.length === 0 || slots.includes("anytime")) return ["anytime"];
+  const clock = CLOCK_SLOTS.filter((slot) => slots.includes(slot));
+  return clock.length > 0 ? clock : ["anytime"];
+}
+
+/** The slots a buyer may choose from for an item: the seller's, or all four when the seller offers the whole day. */
+export function buyerSlots(offered: readonly unknown[]): TimeSlot[] {
+  const slots = normalizeOfferSlots(offered);
+  return slots.includes("anytime") || slots.length === CLOCK_SLOTS.length ? [...TIME_SLOTS] : slots;
+}
+
 // ---------------------------------------------------------------------------
 // Seller listings (Draft: Seller "Post Item")
 // ---------------------------------------------------------------------------

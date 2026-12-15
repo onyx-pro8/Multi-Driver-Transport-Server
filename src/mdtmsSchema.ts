@@ -180,6 +180,11 @@ export async function ensureMdtmsSchema(client: PoolClient): Promise<void> {
       CONSTRAINT products_stock_check CHECK (stock_qty >= 0)
     );
   `);
+  // The seller offers one or more time slots; the buyer picks one of them.
+  // Listings from before keep their one slot.
+  await client.query(`ALTER TABLE products ADD COLUMN IF NOT EXISTS time_slots TEXT[];`);
+  await client.query(`UPDATE products SET time_slots = ARRAY[harvest_slot] WHERE time_slots IS NULL;`);
+  await client.query(`ALTER TABLE products ALTER COLUMN time_slots SET DEFAULT ARRAY['anytime']::TEXT[];`);
   await client.query(`CREATE INDEX IF NOT EXISTS idx_products_seller ON products (seller_user_id);`);
   await client.query(`CREATE INDEX IF NOT EXISTS idx_products_status ON products (status) WHERE removed_at IS NULL;`);
   await client.query(`

@@ -1,6 +1,6 @@
 import { latLngToCell } from "h3-js";
 import { pool } from "../database";
-import { DRIVER_PAYMENT_TYPES, type DeliveryOption, type PaymentType, type TimeSlot } from "../models/mdtms.model";
+import { DRIVER_PAYMENT_TYPES, buyerSlots, type DeliveryOption, type PaymentType, type TimeSlot } from "../models/mdtms.model";
 import type { OrderResponse } from "../models/order.model";
 import {
   MAX_PACKAGES,
@@ -135,6 +135,10 @@ function checkOrderAgainstListing(product: Product, input: ProductOrderInput, to
   if (input.delivery_date < today) throw new OrderError("Choose a delivery date from today on", 422);
   if (product.harvest_date && input.delivery_date < product.harvest_date) {
     throw new OrderError(`This item is ready from ${product.harvest_date}`, 422);
+  }
+  const slots = buyerSlots(product.time_slots);
+  if (!slots.includes(input.delivery_slot)) {
+    throw new OrderError(`Choose one of the seller's time slots: ${slots.join(", ")}`, 422);
   }
   if (input.delivery_date > addDays(today, MAX_DAYS_AHEAD)) {
     throw new OrderError(`Choose a date within ${MAX_DAYS_AHEAD} days`, 422);
