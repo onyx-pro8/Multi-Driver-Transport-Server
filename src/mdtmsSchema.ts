@@ -185,6 +185,12 @@ export async function ensureMdtmsSchema(client: PoolClient): Promise<void> {
   await client.query(`ALTER TABLE products ADD COLUMN IF NOT EXISTS time_slots TEXT[];`);
   await client.query(`UPDATE products SET time_slots = ARRAY[harvest_slot] WHERE time_slots IS NULL;`);
   await client.query(`ALTER TABLE products ALTER COLUMN time_slots SET DEFAULT ARRAY['anytime']::TEXT[];`);
+  // The box the seller ships in and how many of the listing's unit one box holds, so an order
+  // goes out as that many real boxes. Listings from before only have the unit_* size of one unit.
+  await client.query(`ALTER TABLE products ADD COLUMN IF NOT EXISTS box_length_in NUMERIC(10,2);`);
+  await client.query(`ALTER TABLE products ADD COLUMN IF NOT EXISTS box_width_in NUMERIC(10,2);`);
+  await client.query(`ALTER TABLE products ADD COLUMN IF NOT EXISTS box_height_in NUMERIC(10,2);`);
+  await client.query(`ALTER TABLE products ADD COLUMN IF NOT EXISTS box_capacity NUMERIC(12,3);`);
   await client.query(`CREATE INDEX IF NOT EXISTS idx_products_seller ON products (seller_user_id);`);
   await client.query(`CREATE INDEX IF NOT EXISTS idx_products_status ON products (status) WHERE removed_at IS NULL;`);
   await client.query(`

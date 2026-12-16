@@ -118,6 +118,10 @@ const productSchema = z.object({
   unit_width_in: optionalPositive,
   unit_height_in: optionalPositive,
   unit_weight_lbs: optionalPositive,
+  box_length_in: optionalPositive,
+  box_width_in: optionalPositive,
+  box_height_in: optionalPositive,
+  box_capacity: optionalPositive,
 });
 
 productsRouter.get("/mine", async (req: AuthenticatedRequest, res: Response) => {

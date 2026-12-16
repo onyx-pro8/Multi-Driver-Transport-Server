@@ -13,6 +13,7 @@ import {
   type Temperature,
   type TimeSlot,
   normalizeOfferSlots,
+  poundsPerUnit,
 } from "../models/mdtms.model";
 import { userHasRole } from "./participants.service";
 import { PAYMENT_CURRENCY } from "../models/payments.model";
@@ -63,10 +64,17 @@ export interface ProductInput {
   pickup_lng?: number | null;
   delivery_options?: DeliveryOption[];
   payment_methods?: PaymentType[];
+  /** Size of one unit, from listings made before the shipping box; their orders still use it. */
   unit_length_in?: number | null;
   unit_width_in?: number | null;
   unit_height_in?: number | null;
+  /** Weight of one unit in lb. Not asked for lb and kg, which weigh what they say. */
   unit_weight_lbs?: number | null;
+  /** The box the seller ships in, in inches, and how many of the unit one box holds. */
+  box_length_in?: number | null;
+  box_width_in?: number | null;
+  box_height_in?: number | null;
+  box_capacity?: number | null;
 }
 
 export interface ProductImage {
@@ -140,6 +148,10 @@ export interface Product {
   unit_width_in: number | null;
   unit_height_in: number | null;
   unit_weight_lbs: number | null;
+  box_length_in: number | null;
+  box_width_in: number | null;
+  box_height_in: number | null;
+  box_capacity: number | null;
   status: ProductStatus;
   published_at: string | null;
   last_broadcast_at: string | null;
@@ -256,10 +268,12 @@ export function missingProductFields(p: {
   pickup_lng: number | null;
   delivery_options: DeliveryOption[];
   payment_methods: PaymentType[];
-  unit_length_in: number | null;
-  unit_width_in: number | null;
-  unit_height_in: number | null;
+  unit: ProductUnit;
   unit_weight_lbs: number | null;
+  box_length_in: number | null;
+  box_width_in: number | null;
+  box_height_in: number | null;
+  box_capacity: number | null;
   image_count: number;
 }): string[] {
   const missing: string[] = [];
@@ -271,8 +285,9 @@ export function missingProductFields(p: {
   if (p.delivery_options.length === 0) missing.push("delivery_options");
   if (p.payment_methods.length === 0) missing.push("payment_methods");
   if (p.delivery_options.includes("mdtms")) {
-    if (!p.unit_length_in || !p.unit_width_in || !p.unit_height_in) missing.push("unit_size");
-    if (!p.unit_weight_lbs) missing.push("unit_weight_lbs");
+    if (!p.box_length_in || !p.box_width_in || !p.box_height_in) missing.push("box_size");
+    if (!p.box_capacity) missing.push("box_capacity");
+    if (poundsPerUnit(p.unit, p.unit_weight_lbs) == null) missing.push("unit_weight_lbs");
   }
   if (p.image_count === 0) missing.push("images");
   return missing;
@@ -306,6 +321,10 @@ function rowToProduct(row: Record<string, unknown>, images: ProductImage[]): Pro
     unit_width_in: num(row.unit_width_in),
     unit_height_in: num(row.unit_height_in),
     unit_weight_lbs: num(row.unit_weight_lbs),
+    box_length_in: num(row.box_length_in),
+    box_width_in: num(row.box_width_in),
+    box_height_in: num(row.box_height_in),
+    box_capacity: num(row.box_capacity),
   };
   return {
     ...base,
@@ -453,6 +472,10 @@ const COLUMNS: (keyof ProductInput)[] = [
   "unit_width_in",
   "unit_height_in",
   "unit_weight_lbs",
+  "box_length_in",
+  "box_width_in",
+  "box_height_in",
+  "box_capacity",
 ];
 
 function columnValue(key: keyof ProductInput, value: unknown): unknown {

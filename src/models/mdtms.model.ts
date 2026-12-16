@@ -110,6 +110,14 @@ export type ProductCategory = (typeof PRODUCT_CATEGORIES)[number];
 export const PRODUCT_UNITS = ["kg", "lb", "each", "box", "meal"] as const;
 export type ProductUnit = (typeof PRODUCT_UNITS)[number];
 
+/** lb and kg are weights, so one of them always weighs the same and the seller is not asked. */
+const POUNDS_PER_WEIGHT_UNIT: Partial<Record<ProductUnit, number>> = { lb: 1, kg: 2.20462 };
+
+/** Pounds in one of the listing's unit: fixed for lb and kg, the seller's own figure for the rest. */
+export function poundsPerUnit(unit: ProductUnit, unitWeightLbs: number | null | undefined): number | null {
+  return POUNDS_PER_WEIGHT_UNIT[unit] ?? (unitWeightLbs != null && unitWeightLbs > 0 ? unitWeightLbs : null);
+}
+
 export const PRODUCT_STATUSES = ["draft", "published", "paused", "sold_out"] as const;
 export type ProductStatus = (typeof PRODUCT_STATUSES)[number];
 

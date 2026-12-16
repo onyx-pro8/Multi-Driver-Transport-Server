@@ -1,6 +1,13 @@
 import { latLngToCell } from "h3-js";
 import { pool } from "../database";
-import { DRIVER_PAYMENT_TYPES, buyerSlots, type DeliveryOption, type PaymentType, type TimeSlot } from "../models/mdtms.model";
+import {
+  DRIVER_PAYMENT_TYPES,
+  buyerSlots,
+  poundsPerUnit,
+  type DeliveryOption,
+  type PaymentType,
+  type TimeSlot,
+} from "../models/mdtms.model";
 import type { OrderResponse } from "../models/order.model";
 import {
   MAX_PACKAGES,
@@ -73,8 +80,9 @@ export function packageTypeForSize(length: number, width: number, height: number
 }
 
 /**
- * Listing × quantity as parcels. Whole units are stacked along the shortest
- * side into at most MAX_PACKAGES parcels; part units count as one.
+ * For listings from before the shipping box, which only know the size of one
+ * unit: listing × quantity as parcels. Whole units are stacked along the
+ * shortest side into at most MAX_PACKAGES parcels; part units count as one.
  */
 export function packagesForProduct(
   unit: { length: number; width: number; height: number; weight: number },
@@ -98,6 +106,98 @@ export function packagesForProduct(
     });
   }
   return entries;
+}
+
+/** The box the seller ships in (inches) and how many of the listing's unit one box holds. */
+export interface ShippingBox {
+  length: number;
+  width: number;
+  height: number;
+  capacity: number;
+}
+
+/** The listing fields an order's parcels come from. */
+export type ListingPackaging = Pick<
+  Product,
+  | "unit"
+  | "unit_length_in"
+  | "unit_width_in"
+  | "unit_height_in"
+  | "unit_weight_lbs"
+  | "box_length_in"
+  | "box_width_in"
+  | "box_height_in"
+  | "box_capacity"
+>;
+
+/** The listing's shipping box, or null for a listing from before the seller gave one. */
+export function shippingBox(p: ListingPackaging): ShippingBox | null {
+  if (!p.box_length_in || !p.box_width_in || !p.box_height_in || !p.box_capacity) return null;
+  return { length: p.box_length_in, width: p.box_width_in, height: p.box_height_in, capacity: p.box_capacity };
+}
+
+/** Boxes an order of `quantity` fills; a part-full box counts as one. */
+export function boxesForQuantity(capacity: number, quantity: number): number {
+  return Math.max(1, Math.ceil(quantity / capacity - 1e-9));
+}
+
+/**
+ * Listing × quantity as the seller's own boxes: full boxes hold `capacity`
+ * units and the last one holds the rest. Delivery takes at most MAX_PACKAGES
+ * boxes (checked when ordering), so only a bigger pick-up order gets here
+ * with more; it is kept as MAX_PACKAGES stacks of boxes, with the right totals.
+ */
+export function packagesForBoxes(box: ShippingBox, lbsPerUnit: number, quantity: number): OrderPackageEntry[] {
+  const [a, b, c] = [box.length, box.width, box.height].sort((x, y) => y - x);
+  const boxes = boxesForQuantity(box.capacity, quantity);
+  const stacks = Math.min(MAX_PACKAGES, boxes);
+  const base = Math.floor(boxes / stacks);
+  const extra = boxes % stacks;
+  const entries: OrderPackageEntry[] = [];
+  let before = 0;
+  for (let i = 0; i < stacks; i += 1) {
+    const n = base + (i < extra ? 1 : 0);
+    const units = Math.min(quantity, (before + n) * box.capacity) - before * box.capacity;
+    const height = Math.round(c * n * 100) / 100;
+    entries.push({
+      package_type: packageTypeForSize(a, b, height),
+      weight_lbs: Math.round(units * lbsPerUnit * 1000) / 1000,
+      package_length: a,
+      package_width: b,
+      package_height: height,
+    });
+    before += n;
+  }
+  return entries;
+}
+
+/** An order's parcels: the seller's boxes, or for an older listing the size of one unit. */
+export function packagesForListing(p: ListingPackaging, quantity: number): OrderPackageEntry[] {
+  const box = shippingBox(p);
+  if (box) return packagesForBoxes(box, poundsPerUnit(p.unit, p.unit_weight_lbs) ?? 1, quantity);
+  return packagesForProduct(
+    {
+      length: p.unit_length_in ?? 1,
+      width: p.unit_width_in ?? 1,
+      height: p.unit_height_in ?? 1,
+      weight: p.unit_weight_lbs ?? 1,
+    },
+    quantity
+  );
+}
+
+/** Why one delivery cannot carry `quantity` (more than MAX_PACKAGES boxes), or null when it fits. */
+export function tooBigForDelivery(p: ListingPackaging, quantity: number): string | null {
+  const box = shippingBox(p);
+  if (!box || boxesForQuantity(box.capacity, quantity) <= MAX_PACKAGES) return null;
+  const most = quantityText(Math.round(MAX_PACKAGES * box.capacity * 1000) / 1000, p.unit);
+  return `One delivery takes up to ${MAX_PACKAGES} of the seller's boxes, which is ${most}.`;
+}
+
+/** The listing can be delivered: it has a shipping box and a weight, or an older listing's size of one unit. */
+function hasPackageSize(p: ListingPackaging): boolean {
+  if (shippingBox(p)) return poundsPerUnit(p.unit, p.unit_weight_lbs) != null;
+  return p.unit_length_in != null && p.unit_width_in != null && p.unit_height_in != null && p.unit_weight_lbs != null;
 }
 
 function checkOrderAgainstListing(product: Product, input: ProductOrderInput, today: string): void {
@@ -147,14 +247,11 @@ function checkOrderAgainstListing(product: Product, input: ProductOrderInput, to
     if (input.destination_lat == null || input.destination_lng == null || !input.destination_address?.trim()) {
       throw new OrderError("Pin the delivery address on the map", 422);
     }
-    if (
-      product.unit_length_in == null ||
-      product.unit_width_in == null ||
-      product.unit_height_in == null ||
-      product.unit_weight_lbs == null
-    ) {
+    if (!hasPackageSize(product)) {
       throw new OrderError("This listing has no package size, so it cannot be delivered", 409);
     }
+    const tooBig = tooBigForDelivery(product, input.quantity);
+    if (tooBig) throw new OrderError(`${tooBig} Order less, or place a second order for the rest.`, 422);
   }
 }
 
@@ -189,15 +286,7 @@ export async function createOrderFromProduct(buyerId: number, input: ProductOrde
   const destination = delivered
     ? { address: input.destination_address!.trim(), lat: input.destination_lat!, lng: input.destination_lng! }
     : { address: product.pickup_address, lat: product.pickup_lat, lng: product.pickup_lng };
-  const packages = packagesForProduct(
-    {
-      length: product.unit_length_in ?? 1,
-      width: product.unit_width_in ?? 1,
-      height: product.unit_height_in ?? 1,
-      weight: product.unit_weight_lbs ?? 1,
-    },
-    input.quantity
-  );
+  const packages = packagesForListing(product, input.quantity);
   const totals = rollupOrderTotalsFromPackages(packages);
   const goodsTotal = Math.round((product.price ?? 0) * input.quantity * 100) / 100;
   const description = `${product.name} × ${input.quantity} ${product.unit}`;

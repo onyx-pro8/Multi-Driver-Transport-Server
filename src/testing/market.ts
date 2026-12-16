@@ -80,7 +80,7 @@ export async function addListing(
     currency: options.currency ?? "CAD", stock_qty: 50, min_qty: 1, harvest_date: "2026-01-01",
     pickup_address: "1 Market Street", pickup_lat: PICKUP.lat, pickup_lng: PICKUP.lng,
     delivery_options: options.delivery ?? ["mdtms", "pickup"], payment_methods: options.payments ?? ["cash", "cod", "online"],
-    unit_length_in: 10, unit_width_in: 8, unit_height_in: 6, unit_weight_lbs: 5,
+    unit_weight_lbs: 5, box_length_in: 10, box_width_in: 8, box_height_in: 6, box_capacity: 1,
   });
   await addProductImage(product.id, viewer, PHOTO);
   if (options.publish !== false) await setProductStatus(product.id, viewer, "publish");

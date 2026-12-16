@@ -11,7 +11,7 @@ import { getOrderById, type OrderContext } from "./order.service";
 import { getOrderRouteLockInfo } from "./orderRouteLock.service";
 import { listMyStorages, type PitStopStorage } from "./pitstop.service";
 import { holdStock, productImageUrl, releaseStock } from "./product.service";
-import { cancelOrder, packagesForProduct } from "./productOrder.service";
+import { cancelOrder, packagesForListing, tooBigForDelivery, type ListingPackaging } from "./productOrder.service";
 import { ratingSummary, ratingsFor, type RatingEntry, type RatingSummary, type RatingTargetType } from "./rating.service";
 import { scheduleForDelivery } from "./sellerOrder.service";
 
@@ -970,11 +970,27 @@ export async function updateOrderAsAdmin(orderId: number, adminId: number, patch
       throw new AdminError("The listing was removed, so the parcel size cannot be worked out again.", 409);
     }
     const listing = await pool.query(
-      `SELECT unit_length_in, unit_width_in, unit_height_in, unit_weight_lbs FROM products WHERE id = $1`,
+      `SELECT unit, unit_length_in, unit_width_in, unit_height_in, unit_weight_lbs,
+              box_length_in, box_width_in, box_height_in, box_capacity
+       FROM products WHERE id = $1`,
       [product.product_id]
     );
-    const unit = listing.rows[0];
-    if (!unit) throw new AdminError("The listing was removed, so the parcel size cannot be worked out again.", 409);
+    const row = listing.rows[0];
+    if (!row) throw new AdminError("The listing was removed, so the parcel size cannot be worked out again.", 409);
+    const size = (v: unknown) => (v == null ? null : Number(v));
+    const packaging: ListingPackaging = {
+      unit: row.unit,
+      unit_length_in: size(row.unit_length_in),
+      unit_width_in: size(row.unit_width_in),
+      unit_height_in: size(row.unit_height_in),
+      unit_weight_lbs: size(row.unit_weight_lbs),
+      box_length_in: size(row.box_length_in),
+      box_width_in: size(row.box_width_in),
+      box_height_in: size(row.box_height_in),
+      box_capacity: size(row.box_capacity),
+    };
+    const tooBig = pickup ? null : tooBigForDelivery(packaging, qty);
+    if (tooBig) throw new AdminError(tooBig, 422);
     if (!pickup) {
       const lock = await getOrderRouteLockInfo(orderId);
       if (lock.locked) {
@@ -984,15 +1000,7 @@ export async function updateOrderAsAdmin(orderId: number, adminId: number, patch
         );
       }
     }
-    const packages = packagesForProduct(
-      {
-        length: Number(unit.unit_length_in ?? 1),
-        width: Number(unit.unit_width_in ?? 1),
-        height: Number(unit.unit_height_in ?? 1),
-        weight: Number(unit.unit_weight_lbs ?? 1),
-      },
-      qty
-    );
+    const packages = packagesForListing(packaging, qty);
     const totals = rollupOrderTotalsFromPackages(packages);
     set("product_qty", qty);
     set("goods_total", round2((product.unit_price ?? 0) * qty));
