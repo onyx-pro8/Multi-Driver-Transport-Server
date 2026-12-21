@@ -3,6 +3,7 @@ import { pool } from "../database";
 import { PAYMENT_CURRENCY } from "../models/payments.model";
 import { driverCard, type DriverCard } from "./cardPayment.service";
 import { getMdtmsSettings } from "./mdtmsSettings.service";
+import { driverApprovalBlock, isDriverApproved, unapprovedDrivers } from "./driverApproval.service";
 import { createUserNotification, notifyUsers } from "./notification.service";
 import { OrderError, getOrderById, type OrderContext } from "./order.service";
 import { previewOrderZoneConnectionsForOrder } from "./orderZoneConnection.service";
@@ -772,7 +773,9 @@ export async function offerNextRoute(orderId: number, why: string): Promise<{ ro
     [orderId]
   );
   const triedIds = new Set(tried.rows.map((r) => Number(r.route_id)));
-  for (const id of await blockedPayees(routes.flatMap((r) => r.segments.map((s) => s.transporter_id)))) excluded.add(id);
+  const transporters = routes.flatMap((r) => r.segments.map((s) => s.transporter_id));
+  for (const id of await blockedPayees(transporters)) excluded.add(id);
+  for (const id of await unapprovedDrivers(transporters)) excluded.add(id);
   const candidates = routes
     .filter((r) => !triedIds.has(r.route_id))
     .filter((r) => r.segments.length > 0 && r.segments.every((s) => s.final_cost != null))
@@ -877,7 +880,7 @@ async function createExtensionRequest(
 ): Promise<number | null> {
   const owner = await zoneOwner(zoneId);
   const target = await zoneOwner(targetZoneId);
-  if (!owner || !target || (await isPayoutBlocked(owner.owner))) return null;
+  if (!owner || !target || !(await isDriverApproved(owner.owner)) || (await isPayoutBlocked(owner.owner))) return null;
   // The extending driver carries the package into the other zone and hands it over there.
   const handoff = await nearestCell(targetZoneId, zoneId);
   if (!handoff) return null;
@@ -1000,6 +1003,8 @@ export async function respondToExtension(
     const driver = await zoneOwner(Number(row.zone_id));
     await afterExtensionDeclined(extensionId, `${driver?.driver ?? "A driver"} declined to cover the gap.`);
   } else {
+    const notApproved = await driverApprovalBlock(driverId);
+    if (notApproved) throw new InboxError(notApproved, 409);
     if (await isPayoutBlocked(driverId)) {
       throw new InboxError("Register for payouts before you accept a delivery. Open Payouts in the menu.", 409);
     }

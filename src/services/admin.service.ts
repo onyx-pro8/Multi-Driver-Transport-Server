@@ -2,10 +2,12 @@ import { pool } from "../database";
 import { TIME_SLOTS, type TimeSlot } from "../models/mdtms.model";
 import type { OrderResponse } from "../models/order.model";
 import { rollupOrderTotalsFromPackages, totalPackageFactorForEntries } from "../models/package.model";
+import type { DriverApprovalStatus } from "../models/user.model";
 import { USER_ROLES, type UserRole } from "../models/userRole.model";
 import { quantityText } from "../utils/format";
 import { listAuditEntries, logAdminAction, type AuditEntry } from "./adminAudit.service";
 import { askBuyerToPay, closePaymentPage } from "./cardPayment.service";
+import { driverWaitingSql } from "./driverApproval.service";
 import { notifyOrderAudience, notifyUsers } from "./notification.service";
 import { getOrderById, type OrderContext } from "./order.service";
 import { getOrderRouteLockInfo } from "./orderRouteLock.service";
@@ -278,6 +280,16 @@ export interface AdminUserSummary {
   szp_linked: boolean;
   created_at: string;
   stats: AdminUserStats;
+  /** The System Admin's decision on a driver; null for accounts that are not drivers. */
+  driver_approval: AdminDriverApproval | null;
+}
+
+export interface AdminDriverApproval {
+  status: DriverApprovalStatus;
+  /** Why a driver was not approved, or a note with the approval. */
+  note: string | null;
+  /** Null for drivers approved automatically, who joined before approval began. */
+  reviewed_at: string | null;
 }
 
 export interface AdminUserList {
@@ -303,8 +315,10 @@ const USER_SELECT = `
          (SELECT COUNT(*)::int FROM products p WHERE p.seller_user_id = u.id AND p.removed_at IS NULL) AS listings,
          (SELECT COUNT(*)::int FROM driver_zones z WHERE z.owner_user_id = u.id) AS zones,
          (SELECT ROUND(AVG(rt.score)::numeric, 1) FROM ratings rt WHERE rt.target_user_id = u.id) AS rating_avg,
-         (SELECT COUNT(*)::int FROM ratings rt WHERE rt.target_user_id = u.id) AS rating_count
+         (SELECT COUNT(*)::int FROM ratings rt WHERE rt.target_user_id = u.id) AS rating_count,
+         da.status AS driver_status, da.note AS driver_note, da.reviewed_at AS driver_reviewed_at
   FROM users u
+  LEFT JOIN driver_approvals da ON da.user_id = u.id
 `;
 
 function toUserSummary(r: Record<string, unknown>): AdminUserSummary {
@@ -335,13 +349,22 @@ function toUserSummary(r: Record<string, unknown>): AdminUserSummary {
       rating: r.rating_avg == null ? null : Number(r.rating_avg),
       ratings: Number(r.rating_count ?? 0),
     },
+    driver_approval: roles.includes("driver")
+      ? {
+          // A driver without a decision yet waits for the System Admin.
+          status: r.driver_status === "approved" || r.driver_status === "rejected" ? r.driver_status : "pending",
+          note: r.driver_note == null ? null : String(r.driver_note),
+          reviewed_at: iso(r.driver_reviewed_at),
+        }
+      : null,
   };
 }
 
 export async function listUsersForAdmin(filter: {
   q?: string;
   role?: UserRole;
-  status?: "active" | "suspended";
+  /** "waiting": drivers the System Admin has not approved or rejected yet. */
+  status?: "active" | "suspended" | "waiting";
   page?: number;
   pageSize?: number;
 }): Promise<AdminUserList> {
@@ -366,7 +389,8 @@ export async function listUsersForAdmin(filter: {
     }
     where.push(`(${parts.join(" OR ")})`);
   }
-  if (filter.status) where.push(filter.status === "active" ? "u.is_active" : "NOT u.is_active");
+  if (filter.status === "waiting") where.push(driverWaitingSql("u"));
+  else if (filter.status) where.push(filter.status === "active" ? "u.is_active" : "NOT u.is_active");
   const base = where.length ? where.join(" AND ") : "TRUE";
 
   const counts = await pool.query(

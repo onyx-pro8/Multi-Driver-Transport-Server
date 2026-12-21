@@ -7,6 +7,7 @@ import {
   RegisterRequest,
   ResetPasswordRequest,
 } from "../schemas/auth.schema";
+import { notifyAdminsOfNewDriver, requestDriverApproval } from "./driverApproval.service";
 import { hashPassword, verifyPassword } from "./password.service";
 import {
   TokenPair,
@@ -29,7 +30,9 @@ export class AuthError extends Error {
 const USER_COLUMNS = `
   id, full_name, company_name, email, hashed_password, role, phone, address,
   lat, lng, avatar_url, trustworthiness, is_active, szp_subject_id, roles_chosen, created_at, updated_at,
-  ARRAY(SELECT ur.role FROM user_roles ur WHERE ur.user_id = users.id ORDER BY ur.role) AS roles
+  ARRAY(SELECT ur.role FROM user_roles ur WHERE ur.user_id = users.id ORDER BY ur.role) AS roles,
+  (SELECT da.status FROM driver_approvals da WHERE da.user_id = users.id) AS driver_status,
+  (SELECT da.note FROM driver_approvals da WHERE da.user_id = users.id) AS driver_note
 `;
 
 const USER_SELECT = `SELECT ${USER_COLUMNS} FROM users`;
@@ -46,6 +49,10 @@ export function rowToUser(row: Record<string, unknown>): UserRow {
     ? (row.roles as unknown[]).filter(isUserRole)
     : [];
   if (!heldRoles.includes(role)) heldRoles.push(role);
+  const isDriver = heldRoles.includes("driver");
+  // A driver without a decision yet waits for the System Admin.
+  const driverStatus =
+    row.driver_status === "approved" || row.driver_status === "rejected" ? row.driver_status : "pending";
   return {
     id: Number(row.id),
     full_name: String(row.full_name),
@@ -63,6 +70,8 @@ export function rowToUser(row: Record<string, unknown>): UserRow {
     roles: heldRoles,
     szp_subject_id: row.szp_subject_id == null ? null : String(row.szp_subject_id),
     roles_chosen: row.roles_chosen == null ? true : Boolean(row.roles_chosen),
+    driver_status: isDriver ? driverStatus : null,
+    driver_note: isDriver && row.driver_note != null ? String(row.driver_note) : null,
     created_at: new Date(String(row.created_at)),
     updated_at: new Date(String(row.updated_at)),
   };
@@ -162,6 +171,8 @@ export async function registerUser(input: RegisterRequest): Promise<AuthResponse
     `INSERT INTO user_roles (user_id, role) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
     [newId, role]
   );
+  // A new driver waits for the System Admin before sellers can choose them.
+  if (role === "driver" && (await requestDriverApproval(newId))) await notifyAdminsOfNewDriver(newId);
 
   const user = await getUserById(newId);
   if (!user) throw new AuthError("Failed to load the new account", 500);
