@@ -2,8 +2,14 @@ import { pool } from "../database";
 
 let count = 0;
 
-/** Adds an account with these roles to the test database and returns its id. */
-export async function addPerson(roles: string[], options: { name?: string; joined?: Date } = {}): Promise<number> {
+/**
+ * Adds an account with these roles to the test database and returns its id. A
+ * driver is approved by the System Admin unless `driver` says otherwise.
+ */
+export async function addPerson(
+  roles: string[],
+  options: { name?: string; joined?: Date; driver?: "pending" | "approved" | "rejected" } = {}
+): Promise<number> {
   count += 1;
   const name = options.name ?? `Person ${count}`;
   const result = await pool.query(
@@ -18,6 +24,9 @@ export async function addPerson(roles: string[], options: { name?: string; joine
       role,
       options.joined ?? new Date(Date.now() - 365 * 86400_000),
     ]);
+  }
+  if (roles.includes("driver")) {
+    await pool.query(`INSERT INTO driver_approvals (user_id, status) VALUES ($1, $2)`, [id, options.driver ?? "approved"]);
   }
   return id;
 }

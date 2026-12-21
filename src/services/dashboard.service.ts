@@ -1,6 +1,7 @@
 import { pool } from "../database";
 import type { UserRole } from "../models/userRole.model";
 import { listAuditEntries, type AuditEntry } from "./adminAudit.service";
+import { countWaitingDrivers, driverApprovalStatus } from "./driverApproval.service";
 import { listDriverInbox } from "./driverInbox.service";
 import { getEarnings } from "./earnings.service";
 import type { OrderContext } from "./order.service";
@@ -281,7 +282,7 @@ async function buyerOverview(ctx: OrderContext): Promise<DashboardOverview> {
 
 async function driverOverview(ctx: OrderContext): Promise<DashboardOverview> {
   const userId = ctx.userId;
-  const [inbox, legs, zones, earned, rating] = await Promise.all([
+  const [inbox, legs, zones, earned, rating, approval] = await Promise.all([
     listDriverInbox(userId).catch(() => null),
     pool.query(
       `SELECT o.id, o.tracking_status, sc.segment_index, c.leg_status,
@@ -296,6 +297,7 @@ async function driverOverview(ctx: OrderContext): Promise<DashboardOverview> {
     pool.query(`SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE available)::int AS open FROM driver_zones WHERE owner_user_id = $1`, [userId]),
     earnedThisMonth(ctx),
     ratingSummary(userId, "driver"),
+    driverApprovalStatus(userId),
   ]);
   const rows = legs.rows;
   const open = rows.filter((r) => !["DELIVERED", "CANCELLED", "REJECTED"].includes(String(r.tracking_status)));
@@ -310,6 +312,9 @@ async function driverOverview(ctx: OrderContext): Promise<DashboardOverview> {
   const z = zones.rows[0] ?? {};
   const jobLink = (id: number) => `/confirmations/order/${id}/tracking`;
   const tasks = [
+    approval === "rejected"
+      ? task("approval", 1, "Driver account not approved", "The System Admin did not approve you as a driver, so sellers cannot choose you.", "/settings", "warning")
+      : task("approval", approval === "pending" ? 1 : 0, "Waiting for System Admin approval", "Sellers can choose you once you are approved. Set up your zones meanwhile.", "/driver-zones", "info"),
     task("requests", requests, "Answer requests", "Sellers are waiting for your price or yes/no.", "/inbox"),
     task("pickup", readyFirstLeg.length, "Packages ready for pick-up", "The seller has the package ready for you.", oneOrMany(readyFirstLeg, jobLink, "/transporter/confirmations")),
     task("transfers", inbox?.counts.transfers ?? 0, "Hand-overs", "Release codes and hand-overs for your legs.", "/inbox", "info"),
@@ -374,7 +379,7 @@ async function pitstopOverview(ctx: OrderContext): Promise<DashboardOverview> {
 }
 
 async function adminOverview(ctx: OrderContext): Promise<DashboardOverview> {
-  const [pipeline, users, pending, problems, lowRatings, stuck, earned, changes] = await Promise.all([
+  const [pipeline, users, pending, problems, lowRatings, stuck, earned, changes, waitingDrivers] = await Promise.all([
     pool.query(
       `SELECT
          COUNT(*) FILTER (WHERE o.tracking_status = 'AWAITING_CONNECT')::int AS new,
@@ -407,6 +412,7 @@ async function adminOverview(ctx: OrderContext): Promise<DashboardOverview> {
     ),
     earnedThisMonth(ctx),
     listAuditEntries({ limit: 6 }),
+    countWaitingDrivers(),
   ]);
   const p = pipeline.rows[0] ?? {};
   const u = users.rows[0] ?? {};
@@ -414,6 +420,7 @@ async function adminOverview(ctx: OrderContext): Promise<DashboardOverview> {
   const stuckIds = stuck.rows.map((r) => Number(r.id));
   const firstLow = low[0];
   const tasks = [
+    task("drivers", waitingDrivers, "Approve new drivers", "Drivers are waiting for your approval.", "/admin/users?role=driver&status=waiting"),
     task("pitstops", Number(pending.rows[0]?.n ?? 0), "Review Pit-Stop boxes", "Providers are waiting for approval.", "/admin/pitstops"),
     task("stuck", stuckIds.length, "Orders without drivers", "Still looking for drivers after a day.", oneOrMany(stuckIds, (id) => `/orders/${id}`, "/admin/orders?view=open"), "warning"),
     task("problems", Number(problems.rows[0]?.n ?? 0), "Pit-Stop problems", "Packages with a reported problem.", "/admin/pitstops", "warning"),

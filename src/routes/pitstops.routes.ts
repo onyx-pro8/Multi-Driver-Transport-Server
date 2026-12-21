@@ -55,7 +55,7 @@ const storageSchema = z.object({
   available_from: dateString,
   available_until: dateString,
   time_slots: z.array(z.enum(TIME_SLOTS)).max(4).optional(),
-  user_rate_per_hour: z.number().min(0).max(10_000).nullable().optional(),
+  // No rate: storage is a system charge the admin sets.
 });
 
 function fail(res: Response, err: unknown) {
@@ -150,7 +150,6 @@ pitstopsRouter.get("/admin/all", requireAdmin, async (req: AuthenticatedRequest,
 
 const ratesSchema = z.object({
   system_rate_per_hour: z.number().min(0).max(10_000).nullable().optional(),
-  use_system_rate: z.boolean().optional(),
 });
 
 pitstopsRouter.patch("/admin/:id/rates", requireAdmin, async (req: AuthenticatedRequest, res: Response) => {

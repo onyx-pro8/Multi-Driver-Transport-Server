@@ -37,6 +37,30 @@ export async function ensureMdtmsSchema(client: PoolClient): Promise<void> {
      ON CONFLICT DO NOTHING;`
   );
 
+  // Driver approval: the System Admin approves each new driver before sellers
+  // can choose them. Drivers who joined before approval existed are approved
+  // once, when the table is made; every later driver starts waiting.
+  const approvals = await client.query(`SELECT to_regclass('driver_approvals') IS NOT NULL AS made`);
+  if (!approvals.rows[0]?.made) {
+    // One statement list runs as one transaction, so the table never exists without them.
+    await client.query(`
+      CREATE TABLE driver_approvals (
+        user_id     INTEGER     PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        status      TEXT        NOT NULL DEFAULT 'pending'
+                                CHECK (status IN ('pending', 'approved', 'rejected')),
+        note        TEXT,
+        reviewed_by INTEGER     REFERENCES users(id) ON DELETE SET NULL,
+        reviewed_at TIMESTAMPTZ,
+        created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      INSERT INTO driver_approvals (user_id, status)
+      SELECT u.id, 'approved' FROM users u
+      WHERE u.role = 'driver' OR EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id = u.id AND r.role = 'driver');
+    `);
+  }
+  await client.query(`CREATE INDEX IF NOT EXISTS idx_driver_approvals_status ON driver_approvals (status);`);
+
   // Pending "Continue with Safe Zone Patrol" sign-ins (state = CSRF guard).
   await client.query(`
     CREATE TABLE IF NOT EXISTS szp_login_states (

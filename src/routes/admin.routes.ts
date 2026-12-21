@@ -15,6 +15,7 @@ import {
   setUserActive,
   updateOrderAsAdmin,
 } from "../services/admin.service";
+import { reviewDriver } from "../services/driverApproval.service";
 
 /** System Admin: accounts, orders and the change log. */
 export const adminRouter = Router();
@@ -45,7 +46,7 @@ const pageSize = z.coerce.number().int().min(1).max(100).optional();
 const usersQuery = z.object({
   q: z.string().max(120).optional(),
   role: z.enum(USER_ROLES).optional(),
-  status: z.enum(["active", "suspended"]).optional(),
+  status: z.enum(["active", "suspended", "waiting"]).optional(),
   page,
   page_size: pageSize,
 });
@@ -90,6 +91,22 @@ adminRouter.post("/users/:id/reactivate", async (req: AuthenticatedRequest, res:
     res.json(await setUserActive(id, req.userId!, true));
   } catch (err) {
     fail(res, err, "Could not reactivate the account");
+  }
+});
+
+/** Approve a new driver, or say why they are not approved. */
+adminRouter.post("/users/:id/driver-approval", async (req: AuthenticatedRequest, res: Response) => {
+  const id = idParam(req.params.id);
+  if (!id) return res.status(400).json({ error: "Invalid account id" });
+  const parsed = z
+    .object({ action: z.enum(["approve", "reject"]), note: z.string().max(500).optional() })
+    .safeParse(req.body ?? {});
+  if (!parsed.success) return invalid(res, parsed.error);
+  try {
+    await reviewDriver(id, req.userId!, parsed.data.action, parsed.data.note);
+    res.json(await getAdminUserDetail(id));
+  } catch (err) {
+    fail(res, err, "Could not save the decision");
   }
 });
 

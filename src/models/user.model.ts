@@ -1,5 +1,9 @@
 import type { UserRole } from "./userRole.model";
 
+/** Where a driver stands with the System Admin, who approves each new driver. */
+export const DRIVER_APPROVAL_STATUSES = ["pending", "approved", "rejected"] as const;
+export type DriverApprovalStatus = (typeof DRIVER_APPROVAL_STATUSES)[number];
+
 /**
  * Database-level shape for `users`. Internal use only — never expose
  * `hashed_password` over the API surface. Use `PublicUser` for responses.
@@ -23,6 +27,10 @@ export interface UserRow {
   roles: UserRole[];
   szp_subject_id: string | null;
   roles_chosen: boolean;
+  /** Null unless the account holds the driver role. */
+  driver_status: DriverApprovalStatus | null;
+  /** What the System Admin wrote with the decision, such as why a driver was not approved. */
+  driver_note: string | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -46,6 +54,10 @@ export interface PublicUser {
   szp_linked: boolean;
   /** False until a new Safe Zone Patrol account has picked its participant roles. */
   roles_chosen: boolean;
+  /** Null unless the account holds the driver role; a driver takes deliveries only when "approved". */
+  driver_status: DriverApprovalStatus | null;
+  /** What the System Admin wrote with the decision, such as why a driver was not approved. */
+  driver_note: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -79,6 +91,8 @@ export function toPublicUser(row: UserRow): PublicUser {
     roles: row.roles,
     szp_linked: Boolean(row.szp_subject_id),
     roles_chosen: row.roles_chosen,
+    driver_status: row.driver_status,
+    driver_note: row.driver_note,
     created_at: row.created_at.toISOString(),
     updated_at: row.updated_at.toISOString(),
   };

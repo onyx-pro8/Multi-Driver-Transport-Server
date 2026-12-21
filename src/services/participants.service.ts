@@ -5,6 +5,7 @@ import {
   type PublicUserRole,
   type UserRole,
 } from "../models/userRole.model";
+import { notifyAdminsOfNewDriver, requestDriverApproval } from "./driverApproval.service";
 
 export class ParticipantError extends Error {
   status: number;
@@ -63,6 +64,7 @@ export async function setParticipantRoles(
   }
   const active = activeRole && unique.includes(activeRole) ? activeRole : unique[0];
 
+  let newDriver = false;
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -79,6 +81,8 @@ export async function setParticipantRoles(
         `INSERT INTO user_roles (user_id, role) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
         [userId, role]
       );
+      // A new driver waits for the System Admin before sellers can choose them.
+      if (role === "driver" && (await requestDriverApproval(userId, client))) newDriver = true;
     }
 
     const sets: string[] = ["roles_chosen = TRUE", "updated_at = NOW()"];
@@ -111,6 +115,7 @@ export async function setParticipantRoles(
   } finally {
     client.release();
   }
+  if (newDriver) await notifyAdminsOfNewDriver(userId);
 }
 
 /** Switch the role the account is using. The account must hold that role. */

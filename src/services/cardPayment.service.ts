@@ -173,7 +173,7 @@ async function buildBill(db: Db, o: CardOrder): Promise<Bill> {
       });
     }
     const boxes = await db.query(
-      `SELECT b.id, b.handover_index, s.name, s.owner_user_id, s.temperature, s.user_rate_per_hour, s.system_rate_per_hour, s.use_system_rate
+      `SELECT b.id, b.handover_index, s.name, s.owner_user_id, s.temperature, s.system_rate_per_hour
        FROM pitstop_bookings b JOIN pitstop_storages s ON s.id = b.storage_id
        WHERE b.route_id = $1 AND b.status NOT IN ('cancelled', 'not_needed') ORDER BY b.handover_index`,
       [o.route_id]

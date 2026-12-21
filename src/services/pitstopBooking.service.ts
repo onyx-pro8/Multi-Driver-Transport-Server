@@ -502,7 +502,7 @@ export async function checkIn(
   }
   const settings = await getMdtmsSettings();
   const storage = await pool.query(
-    `SELECT temperature, user_rate_per_hour, system_rate_per_hour, use_system_rate FROM pitstop_storages WHERE id = $1`,
+    `SELECT temperature, system_rate_per_hour FROM pitstop_storages WHERE id = $1`,
     [booking.storage.id]
   );
   const rate = storageRatePerHour(storage.rows[0], settings.storage_base_rates);
