@@ -45,7 +45,6 @@ export interface StorageInput {
   available_from?: string | null;
   available_until?: string | null;
   time_slots?: TimeSlot[];
-  user_rate_per_hour?: number | null;
 }
 
 export interface PitStopStorage {
@@ -67,15 +66,12 @@ export interface PitStopStorage {
   available_from: string | null;
   available_until: string | null;
   time_slots: TimeSlot[];
-  user_rate_per_hour: number | null;
   /** Admin's own rate for this box; null means the base rate for its temperature. */
   system_rate_override: number | null;
   /** The system rate that applies: the override or the temperature base rate. */
   system_rate_per_hour: number;
-  use_system_rate: boolean;
-  /** What a stay costs per hour: the system rate when switched on, else the user's rate. */
-  effective_rate_per_hour: number | null;
-  rate_source: "system" | "user";
+  /** What a stay costs per hour: always the system rate, which the admin sets. */
+  effective_rate_per_hour: number;
   status: StorageStatus;
   review_note: string | null;
   reviewed_at: string | null;
@@ -104,7 +100,6 @@ const REVIEWED_FIELDS: (keyof StorageInput)[] = [
   "depth_in",
   "max_weight_lbs",
   "temperature",
-  "user_rate_per_hour",
 ];
 
 function num(value: unknown): number | null {
@@ -141,7 +136,6 @@ export function missingStorageFields(row: {
   quantity: number;
   available_from: string | null;
   time_slots: TimeSlot[];
-  user_rate_per_hour: number | null;
 }): string[] {
   const missing: string[] = [];
   if (!row.name.trim()) missing.push("name");
@@ -152,7 +146,6 @@ export function missingStorageFields(row: {
   if (!(row.quantity >= 1)) missing.push("quantity");
   if (!row.available_from) missing.push("available_from");
   if (row.time_slots.length === 0) missing.push("time_slots");
-  if (row.user_rate_per_hour == null) missing.push("user_rate_per_hour");
   return missing;
 }
 
@@ -173,8 +166,6 @@ function toStorage(row: Record<string, unknown>, settings: MdtmsSettings, now = 
   const temperature = String(row.temperature) as Temperature;
   const override = num(row.system_rate_per_hour);
   const systemRate = override ?? settings.storage_base_rates[temperature] ?? 0;
-  const userRate = num(row.user_rate_per_hour);
-  const useSystem = Boolean(row.use_system_rate);
   const slots = (Array.isArray(row.time_slots) ? row.time_slots : []).map(String) as TimeSlot[];
   const base = {
     name: String(row.name ?? ""),
@@ -190,7 +181,6 @@ function toStorage(row: Record<string, unknown>, settings: MdtmsSettings, now = 
     available_from: dateOnly(row.available_from),
     available_until: dateOnly(row.available_until),
     time_slots: slots,
-    user_rate_per_hour: userRate,
   };
   const storage: PitStopStorage = {
     id: Number(row.id),
@@ -201,9 +191,7 @@ function toStorage(row: Record<string, unknown>, settings: MdtmsSettings, now = 
     temperature,
     system_rate_override: override,
     system_rate_per_hour: systemRate,
-    use_system_rate: useSystem,
-    effective_rate_per_hour: useSystem ? systemRate : userRate,
-    rate_source: useSystem ? "system" : "user",
+    effective_rate_per_hour: systemRate,
     status: String(row.status) as StorageStatus,
     review_note: row.review_note ? String(row.review_note) : null,
     reviewed_at: iso(row.reviewed_at),
@@ -289,8 +277,8 @@ export async function createStorage(userId: number, input: StorageInput): Promis
     `INSERT INTO pitstop_storages (
        owner_user_id, name, company_name, address, lat, lng,
        length_in, width_in, depth_in, max_weight_lbs, quantity, temperature,
-       available_from, available_until, time_slots, user_rate_per_hour
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+       available_from, available_until, time_slots
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
      RETURNING id`,
     [
       userId,
@@ -308,7 +296,6 @@ export async function createStorage(userId: number, input: StorageInput): Promis
       input.available_from ?? null,
       input.available_until ?? null,
       cleanSlots(input.time_slots) ?? ["anytime"],
-      input.user_rate_per_hour ?? null,
     ]
   );
   return loadStorage(Number(result.rows[0].id));
@@ -329,7 +316,6 @@ const COLUMN_FOR: Record<keyof StorageInput, string> = {
   available_from: "available_from",
   available_until: "available_until",
   time_slots: "time_slots",
-  user_rate_per_hour: "user_rate_per_hour",
 };
 
 export async function updateStorage(
@@ -530,27 +516,17 @@ export async function adminListStorages(filter: {
   return result.rows.map((row) => toStorage(row, settings));
 }
 
+/** The admin's rate for one box; null goes back to the system rate for its temperature. */
 export async function adminUpdateStorageRates(
   id: number,
-  input: { system_rate_per_hour?: number | null; use_system_rate?: boolean }
+  input: { system_rate_per_hour?: number | null }
 ): Promise<PitStopStorage> {
   await loadStorage(id);
-  const sets: string[] = [];
-  const values: unknown[] = [];
-  if (input.system_rate_per_hour !== undefined) {
-    values.push(input.system_rate_per_hour);
-    sets.push(`system_rate_per_hour = $${values.length}`);
-  }
-  if (input.use_system_rate !== undefined) {
-    values.push(input.use_system_rate);
-    sets.push(`use_system_rate = $${values.length}`);
-  }
-  if (sets.length === 0) throw new PitStopError("Nothing to update");
-  values.push(id);
-  await pool.query(
-    `UPDATE pitstop_storages SET ${sets.join(", ")}, updated_at = NOW() WHERE id = $${values.length}`,
-    values
-  );
+  if (input.system_rate_per_hour === undefined) throw new PitStopError("Nothing to update");
+  await pool.query(`UPDATE pitstop_storages SET system_rate_per_hour = $1, updated_at = NOW() WHERE id = $2`, [
+    input.system_rate_per_hour,
+    id,
+  ]);
   return loadStorage(id);
 }
 

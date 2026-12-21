@@ -53,7 +53,7 @@ export async function openMarket(options: { currency?: string; fees?: [number, n
   ];
   const storage = await pool.query(
     `INSERT INTO pitstop_storages (owner_user_id, name, company_name, address, lat, lng, length_in, width_in, depth_in, max_weight_lbs,
-                                   quantity, user_rate_per_hour, status)
+                                   quantity, system_rate_per_hour, status)
      VALUES ($1, 'Half Way Box', 'Pia Storage', '5 Middle Street', $2, $3, 50, 50, 50, 200, 5, 1.5, 'approved') RETURNING id`,
     [pitstop, HALF_WAY.lat, HALF_WAY.lng]
   );

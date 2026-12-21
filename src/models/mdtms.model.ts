@@ -44,14 +44,17 @@ export const MDTMS_SETTINGS_DEFAULTS: MdtmsSettings = {
   transfer_notice_minutes: 60,
 };
 
-/** One hour in a storage box: the provider's own rate, or the system's when the admin chose that or none is set. */
+/**
+ * One hour in a storage box. Storage is a system charge, so the admin sets it:
+ * the admin's rate for this box, else the system rate for its temperature.
+ * The provider does not set a rate.
+ */
 export function storageRatePerHour(
-  box: { temperature: unknown; user_rate_per_hour: unknown; system_rate_per_hour: unknown; use_system_rate: unknown },
+  box: { temperature: unknown; system_rate_per_hour: unknown },
   base: Record<Temperature, number>
 ): number {
-  const rate = (value: unknown) => (value == null ? null : Number(value));
-  const system = rate(box.system_rate_per_hour) ?? base[String(box.temperature) as Temperature] ?? 0;
-  return box.use_system_rate ? system : (rate(box.user_rate_per_hour) ?? system);
+  const override = box.system_rate_per_hour == null ? null : Number(box.system_rate_per_hour);
+  return override ?? base[String(box.temperature) as Temperature] ?? 0;
 }
 
 /** True when `slot` covers the given minute of the day (0–1439). */

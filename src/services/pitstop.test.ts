@@ -5,6 +5,7 @@ import {
   clockToMinutes,
   slotCoversMinute,
   slotsOverlap,
+  storageRatePerHour,
 } from "../models/mdtms.model";
 import { isStorageOpenAt, missingStorageFields } from "./pitstop.service";
 
@@ -55,15 +56,11 @@ describe("Pit-Stop storage rules", () => {
     quantity: 2,
     available_from: "2026-01-01",
     time_slots: ["morning" as const],
-    user_rate_per_hour: 0,
   };
 
-  it("needs every Draft field before review", () => {
+  it("needs every Draft field before review, but no rate from the provider", () => {
     assert.deepEqual(missingStorageFields(complete), []);
-    assert.deepEqual(
-      missingStorageFields({ ...complete, lat: null, depth_in: null, user_rate_per_hour: null }),
-      ["location", "dimensions", "user_rate_per_hour"]
-    );
+    assert.deepEqual(missingStorageFields({ ...complete, lat: null, depth_in: null }), ["location", "dimensions"]);
     assert.deepEqual(missingStorageFields({ ...complete, quantity: 0, time_slots: [] }), [
       "quantity",
       "time_slots",
@@ -76,5 +73,14 @@ describe("Pit-Stop storage rules", () => {
     assert.equal(isStorageOpenAt(box, new Date(2026, 0, 10, 13, 0), hours), false);
     assert.equal(isStorageOpenAt(box, new Date(2026, 1, 1, 9, 0), hours), false);
     assert.equal(isStorageOpenAt(box, new Date(2025, 11, 31, 9, 0), hours), false);
+  });
+
+  it("charges the admin's rate: the box's own, else the system rate for its temperature", () => {
+    const base = MDTMS_SETTINGS_DEFAULTS.storage_base_rates;
+    assert.equal(storageRatePerHour({ temperature: "chilled", system_rate_per_hour: null }, base), base.chilled);
+    assert.equal(storageRatePerHour({ temperature: "frozen", system_rate_per_hour: "3.25" }, base), 3.25);
+    // A rate a provider entered before is no longer used.
+    const oldBox = { temperature: "normal", system_rate_per_hour: null, user_rate_per_hour: "9.00", use_system_rate: false };
+    assert.equal(storageRatePerHour(oldBox, base), base.normal);
   });
 });
