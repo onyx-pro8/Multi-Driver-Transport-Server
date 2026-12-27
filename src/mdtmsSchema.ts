@@ -318,15 +318,17 @@ export async function ensureMdtmsSchema(client: PoolClient): Promise<void> {
     );
   `);
 
-  // SEGMENT-EXTENSION-REQUEST: a driver next to a route gap is asked to cover it.
+  // SEGMENT-EXTENSION-REQUEST: a driver next to a route gap is asked to cover it. When
+  // no zone covers the pickup or the drop-off, its nearest driver is asked to come to it:
+  // side 'pickup' or 'dropoff', with the address as the meeting point and no zone beyond it.
   await client.query(`
     CREATE TABLE IF NOT EXISTS segment_extension_requests (
       id             SERIAL PRIMARY KEY,
       order_id       INTEGER       NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
       driver_id      INTEGER       NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       zone_id        INTEGER       NOT NULL REFERENCES driver_zones(id) ON DELETE CASCADE,
-      target_zone_id INTEGER       NOT NULL REFERENCES driver_zones(id) ON DELETE CASCADE,
-      side           TEXT          NOT NULL CHECK (side IN ('before', 'after')),
+      target_zone_id INTEGER       REFERENCES driver_zones(id) ON DELETE CASCADE,
+      side           TEXT          NOT NULL,
       gap_km         NUMERIC(10,2),
       handoff_cell   TEXT          NOT NULL,
       handoff_lat    DOUBLE PRECISION,
@@ -340,6 +342,12 @@ export async function ensureMdtmsSchema(client: PoolClient): Promise<void> {
       responded_at   TIMESTAMPTZ
     );
   `);
+  await client.query(`ALTER TABLE segment_extension_requests ALTER COLUMN target_zone_id DROP NOT NULL;`);
+  await client.query(`ALTER TABLE segment_extension_requests DROP CONSTRAINT IF EXISTS segment_extension_requests_side_check;`);
+  await client.query(
+    `ALTER TABLE segment_extension_requests ADD CONSTRAINT segment_extension_requests_side_check
+       CHECK (side IN ('before', 'after', 'pickup', 'dropoff'));`
+  );
   await client.query(`CREATE INDEX IF NOT EXISTS idx_extension_requests_order ON segment_extension_requests (order_id);`);
   await client.query(`CREATE INDEX IF NOT EXISTS idx_extension_requests_driver ON segment_extension_requests (driver_id, status);`);
   // The extra link an accepted extension adds to that order's route search only.

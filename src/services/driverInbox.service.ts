@@ -1,4 +1,4 @@
-import { cellToLatLng } from "h3-js";
+import { cellToLatLng, latLngToCell } from "h3-js";
 import { pool } from "../database";
 import { PAYMENT_CURRENCY } from "../models/payments.model";
 import { driverCard, type DriverCard } from "./cardPayment.service";
@@ -6,7 +6,14 @@ import { getMdtmsSettings } from "./mdtmsSettings.service";
 import { driverApprovalBlock, isDriverApproved, unapprovedDrivers } from "./driverApproval.service";
 import { createUserNotification, notifyUsers } from "./notification.service";
 import { OrderError, getOrderById, type OrderContext } from "./order.service";
-import { previewOrderZoneConnectionsForOrder } from "./orderZoneConnection.service";
+import {
+  EXTENSION_RADIUS_KM,
+  ORDER_H3_RESOLUTION,
+  openEndsOfOrder,
+  previewOrderZoneConnectionsForOrder,
+  type OrderDraftGap,
+  type OrderEnd,
+} from "./orderZoneConnection.service";
 import { blockedPayees, isPayoutBlocked } from "./payoutAccount.service";
 import {
   RouteCostError,
@@ -27,7 +34,7 @@ import {
 } from "./route_confirmation.service";
 import { resolveHandoverPitstops } from "./zoneCapability.service";
 import { searchApprovedStorages } from "./pitstop.service";
-import { sizeInches } from "../utils/format";
+import { joinNames, sizeInches } from "../utils/format";
 import { isPffPaymentMethod } from "../utils/paymentFlow";
 import type { OrderResponse } from "../models/order.model";
 
@@ -39,9 +46,11 @@ import type { OrderResponse } from "../models/order.model";
  *    (the seller approves each change), or reject. Requests expire after
  *    the admin's reply time; the next route without that driver is then
  *    offered automatically.
- *  - SEGMENT-EXTENSION-REQUEST: when no route reaches the buyer, the driver
- *    before the gap is asked to cover it for an extra fee and time, then the
- *    driver after it. An accepted extension adds a link for that order only.
+ *  - SEGMENT-EXTENSION-REQUEST: when no route reaches the buyer, a driver is
+ *    asked to leave their zone for an extra fee and time, for that order only.
+ *    No zone over the pickup or the drop-off: its nearest driver within 25 km
+ *    is asked to go there, then the next nearest. A gap between two zones: the
+ *    driver before it is asked to cover it, then the driver after it.
  *  - SHIPMENT-NOTIFICATION: "you won this shipment", with times.
  *  - TRANSFER-NOTIFICATION: a reminder before each hand-off.
  */
@@ -119,6 +128,8 @@ export interface InboxCostRequest {
   distance_km: number | null;
   proposed_fee: number | null;
   minimum_fee: number | null;
+  /** What this driver asked on top for leaving their zone, to count into a price they set themselves. */
+  extension_fee: number | null;
   currency: string;
   sent_at: string;
   expires_at: string | null;
@@ -126,14 +137,20 @@ export interface InboxCostRequest {
   status: "open" | "waiting_seller";
 }
 
+/** Beside a gap, "before" or "after" it; or the address no zone covers. */
+export type ExtensionSide = "before" | "after" | OrderEnd;
+
 export interface InboxExtensionRequest {
   id: number;
   number: string;
   order_id: number;
   zone_name: string;
-  target_zone_name: string;
-  target_driver_name: string;
-  side: "before" | "after";
+  /** The zone beyond the gap and its driver; null when the driver goes to an address instead. */
+  target_zone_name: string | null;
+  target_driver_name: string | null;
+  side: ExtensionSide;
+  /** Where to go for side "pickup" (the seller) or "dropoff" (the buyer). */
+  address: string | null;
   gap_km: number | null;
   handoff_lat: number | null;
   handoff_lng: number | null;
@@ -317,6 +334,13 @@ export async function listDriverInbox(driverId: number): Promise<DriverInbox> {
     changesBySegment.get(c.segment_id)!.push(c);
   }
 
+  const agreed = await pool.query(
+    `SELECT order_id, zone_id, SUM(extra_fee) AS fee FROM segment_extension_requests
+     WHERE driver_id = $1 AND status = 'accepted' AND order_id = ANY($2::int[]) GROUP BY order_id, zone_id`,
+    [driverId, quotes.map((q) => q.order_id)]
+  );
+  const agreedFees = new Map(agreed.rows.map((r) => [`${r.order_id}:${r.zone_id}`, Number(r.fee)]));
+
   const cost: InboxCostRequest[] = [];
   for (const q of quotes) {
     const brief = briefs.get(q.order_id);
@@ -344,6 +368,7 @@ export async function listDriverInbox(driverId: number): Promise<DriverInbox> {
       distance_km: seg.distance_km,
       proposed_fee: seg.calculated_cost,
       minimum_fee: await minimumFor(q.priced_zone_id),
+      extension_fee: agreedFees.get(`${q.order_id}:${q.priced_zone_id}`) || null,
       currency: seg.currency,
       sent_at: q.updated_at,
       expires_at: null,
@@ -377,6 +402,7 @@ export async function listDriverInbox(driverId: number): Promise<DriverInbox> {
       distance_km: c.distance_km,
       proposed_fee: c.final_cost,
       minimum_fee: await minimumFor(info?.zoneId ?? null),
+      extension_fee: null,
       currency: c.currency,
       sent_at: sentAt.toISOString(),
       expires_at: new Date(sentAt.getTime() + timeoutMs).toISOString(),
@@ -388,11 +414,12 @@ export async function listDriverInbox(driverId: number): Promise<DriverInbox> {
 
   const ext = await pool.query(
     `SELECT e.*, z.zone_name, tz.zone_name AS target_zone_name, tu.full_name AS target_driver_name,
-            p.name AS product_name, to_char(o.delivery_date, 'YYYY-MM-DD') AS delivery_date, o.delivery_slot
+            p.name AS product_name, to_char(o.delivery_date, 'YYYY-MM-DD') AS delivery_date, o.delivery_slot,
+            CASE e.side WHEN 'pickup' THEN o.sender_address WHEN 'dropoff' THEN o.destination_address END AS address
      FROM segment_extension_requests e
      JOIN driver_zones z ON z.id = e.zone_id
-     JOIN driver_zones tz ON tz.id = e.target_zone_id
-     JOIN users tu ON tu.id = tz.owner_user_id
+     LEFT JOIN driver_zones tz ON tz.id = e.target_zone_id
+     LEFT JOIN users tu ON tu.id = tz.owner_user_id
      JOIN orders o ON o.id = e.order_id
      LEFT JOIN products p ON p.id = o.product_id
      WHERE e.driver_id = $1 AND o.deleted_at IS NULL
@@ -405,9 +432,10 @@ export async function listDriverInbox(driverId: number): Promise<DriverInbox> {
     number: String(r.id),
     order_id: Number(r.order_id),
     zone_name: String(r.zone_name),
-    target_zone_name: String(r.target_zone_name),
-    target_driver_name: String(r.target_driver_name ?? ""),
+    target_zone_name: r.target_zone_name == null ? null : String(r.target_zone_name),
+    target_driver_name: r.target_driver_name == null ? null : String(r.target_driver_name),
     side: r.side,
+    address: r.address == null ? null : String(r.address),
     gap_km: r.gap_km == null ? null : Number(r.gap_km),
     handoff_lat: r.handoff_lat == null ? null : Number(r.handoff_lat),
     handoff_lng: r.handoff_lng == null ? null : Number(r.handoff_lng),
@@ -871,26 +899,43 @@ async function nearestCell(zoneId: number, towardZoneId: number): Promise<{ cell
   return best;
 }
 
-async function createExtensionRequest(
-  order: OrderResponse,
-  side: "before" | "after",
-  zoneId: number,
-  targetZoneId: number,
-  gapKm: number | null
-): Promise<number | null> {
-  const owner = await zoneOwner(zoneId);
-  const target = await zoneOwner(targetZoneId);
-  if (!owner || !target || !(await isDriverApproved(owner.owner)) || (await isPayoutBlocked(owner.owner))) return null;
-  // The extending driver carries the package into the other zone and hands it over there.
-  const handoff = await nearestCell(targetZoneId, zoneId);
-  if (!handoff) return null;
+interface NewExtension {
+  side: ExtensionSide;
+  zoneId: number;
+  km: number | null;
+  /** Beside a gap: the zone beyond it. */
+  targetZoneId?: number;
+  /** An address no zone covers: where it is. */
+  address?: { lat: number; lng: number };
+}
+
+async function createExtensionRequest(order: OrderResponse, ask: NewExtension): Promise<{ id: number; driver: string } | null> {
+  const owner = await zoneOwner(ask.zoneId);
+  if (!owner || !(await isDriverApproved(owner.owner)) || (await isPayoutBlocked(owner.owner))) return null;
+  let meetAt: { cell: string; lat: number; lng: number } | null;
+  let body: string;
+  if (ask.address) {
+    const { lat, lng } = ask.address;
+    meetAt = { cell: latLngToCell(lat, lng, ORDER_H3_RESOLUTION), lat, lng };
+    body =
+      ask.side === "pickup"
+        ? `The pickup for order #${order.id} is ${ask.km ?? "?"} km outside your zone ${owner.name}. Can you collect the package there for an extra fee?`
+        : `The buyer of order #${order.id} is ${ask.km ?? "?"} km outside your zone ${owner.name}. Can you deliver there for an extra fee?`;
+  } else {
+    const target = ask.targetZoneId ? await zoneOwner(ask.targetZoneId) : null;
+    if (!ask.targetZoneId || !target) return null;
+    // The extending driver carries the package into the other zone and hands it over there.
+    meetAt = await nearestCell(ask.targetZoneId, ask.zoneId);
+    body = `Order #${order.id} has a ${ask.km ?? "?"} km gap next to your zone ${owner.name}. Can you carry it to ${target.driver}'s zone for an extra fee?`;
+  }
+  if (!meetAt) return null;
   const settings = await getMdtmsSettings();
   const inserted = await pool.query(
     `INSERT INTO segment_extension_requests
        (order_id, driver_id, zone_id, target_zone_id, side, gap_km, handoff_cell, handoff_lat, handoff_lng, expires_at)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW() + make_interval(mins => $10))
      RETURNING id`,
-    [order.id, owner.owner, zoneId, targetZoneId, side, gapKm, handoff.cell, handoff.lat, handoff.lng, settings.response_timeout_minutes]
+    [order.id, owner.owner, ask.zoneId, ask.targetZoneId ?? null, ask.side, ask.km, meetAt.cell, meetAt.lat, meetAt.lng, settings.response_timeout_minutes]
   );
   const id = Number(inserted.rows[0].id);
   await notifyUsers({
@@ -898,81 +943,162 @@ async function createExtensionRequest(
     order_id: order.id,
     type: "quote_request",
     title: `Extension request #${id}`,
-    body: `Order #${order.id} has a ${gapKm ?? "?"} km gap next to your zone ${owner.name}. Can you carry it to ${target.driver}'s zone for an extra fee?`,
+    body,
     link: "/inbox?tab=extension",
   });
-  return id;
+  return { id, driver: owner.driver };
 }
 
 export interface ExtensionAsk {
   status: "asked" | "waiting" | "exhausted" | "none";
   request_id: number | null;
+  /** The driver asked, or both when each goes to one end. */
   driver_name: string | null;
+  /** Who was asked to do what, or why nobody was, in words for the seller. */
+  message: string;
+}
+
+interface EarlierExtension {
+  id: number;
+  side: ExtensionSide;
+  status: InboxExtensionRequest["status"];
+  driver_id: number;
+  driver: string;
+  zone_id: number;
+  target_zone_id: number | null;
+  km: number | null;
+}
+
+async function earlierExtensions(orderId: number): Promise<EarlierExtension[]> {
+  const result = await pool.query(
+    `SELECT e.*, u.full_name FROM segment_extension_requests e JOIN users u ON u.id = e.driver_id
+     WHERE e.order_id = $1 ORDER BY e.id`,
+    [orderId]
+  );
+  return result.rows.map((r) => ({
+    id: Number(r.id),
+    side: r.side,
+    status: r.status,
+    driver_id: Number(r.driver_id),
+    driver: String(r.full_name ?? "A driver"),
+    zone_id: Number(r.zone_id),
+    target_zone_id: r.target_zone_id == null ? null : Number(r.target_zone_id),
+    km: r.gap_km == null ? null : Number(r.gap_km),
+  }));
+}
+
+function askedText(side: ExtensionSide, driver: string, km: number | null): string {
+  const far = km == null ? "" : `${km} km `;
+  if (side === "pickup") return `${driver} was asked to collect the package ${far}outside their zone.`;
+  if (side === "dropoff") return `${driver} was asked to deliver to the buyer ${far}outside their zone.`;
+  return `${driver} was asked to cover the ${far}gap next to their zone.`;
+}
+
+function nobodyAsked(status: "exhausted" | "none", message: string): ExtensionAsk {
+  return { status, request_id: null, driver_name: null, message };
+}
+
+/** No zone covers the pickup, the drop-off or either: ask the best driver for each end that is open. */
+async function askForOpenEnds(order: OrderResponse, earlier: EarlierExtension[]): Promise<ExtensionAsk> {
+  const turnedDown = await excludedDrivers(order.id);
+  const askedFor = (end: OrderEnd) => earlier.filter((e) => e.side === end);
+  const soFar = (end: OrderEnd) => ({
+    askedZoneId: askedFor(end).find((e) => e.status === "pending")?.zone_id ?? null,
+    // A request that was cancelled had no answer, so that driver can be asked again.
+    saidNo: new Set([
+      ...turnedDown,
+      ...askedFor(end).filter((e) => e.status !== "pending" && e.status !== "cancelled").map((e) => e.driver_id),
+    ]),
+  });
+  const ends = await openEndsOfOrder(order, { pickup: soFar("pickup"), dropoff: soFar("dropoff") });
+
+  const stuck = ends.filter((e) => !e.waiting && !e.ask);
+  if (stuck.length > 0) {
+    // No route is possible without this end, so a driver asked for the other end need not answer.
+    await pool.query(
+      `UPDATE segment_extension_requests SET status = 'cancelled', responded_at = NOW() WHERE order_id = $1 AND status = 'pending'`,
+      [order.id]
+    );
+    const why = stuck.map(({ end }) => {
+      const near = `within ${EXTENSION_RADIUS_KM} km of ${end === "pickup" ? "the pickup" : "the drop-off"}`;
+      return askedFor(end).length > 0
+        ? `Every driver ${near} said no or did not answer.`
+        : `No driver ${near} can take this order, so nobody was asked.`;
+    });
+    return nobodyAsked(stuck.some(({ end }) => askedFor(end).length > 0) ? "exhausted" : "none", why.join(" "));
+  }
+
+  const asked: { id: number; driver: string; text: string }[] = [];
+  let anyNew = false;
+  for (const { end, lat, lng, ask } of ends) {
+    const open = askedFor(end).find((e) => e.status === "pending");
+    if (open) {
+      asked.push({ id: open.id, driver: open.driver, text: askedText(end, open.driver, open.km) });
+    } else if (ask) {
+      const made = await createExtensionRequest(order, { side: end, zoneId: ask.zone_id, km: ask.km, address: { lat, lng } });
+      if (!made) continue;
+      asked.push({ ...made, text: askedText(end, made.driver, ask.km) });
+      anyNew = true;
+    }
+  }
+  if (asked.length === 0) return nobodyAsked("none", "No driver is close enough to ask.");
+  return {
+    status: anyNew ? "asked" : "waiting",
+    request_id: asked[0].id,
+    driver_name: joinNames(asked.map((a) => a.driver)),
+    message: asked.map((a) => a.text).join(" "),
+  };
+}
+
+/** Zones cover both ends but do not meet: ask the driver before the gap, then the one after it. */
+async function askBesideGap(order: OrderResponse, gap: OrderDraftGap | null, earlier: EarlierExtension[]): Promise<ExtensionAsk> {
+  const open = earlier.find((e) => e.status === "pending");
+  if (open) {
+    return { status: "waiting", request_id: open.id, driver_name: open.driver, message: askedText(open.side, open.driver, open.km) };
+  }
+  const before = gap?.pickup_frontier_zone_id;
+  const after = gap?.destination_frontier_zone_id;
+  if (!gap || !before || !after) return nobodyAsked("none", "No driver is close enough to ask.");
+  const pair = [before, after];
+  const answered = (side: ExtensionSide) =>
+    earlier.some((e) => e.side === side && pair.includes(e.zone_id) && e.target_zone_id != null && pair.includes(e.target_zone_id));
+  const side = !answered("before") ? "before" : !answered("after") ? "after" : null;
+  if (!side) return nobodyAsked("exhausted", "The drivers on both sides of the gap said no or did not answer.");
+  const [zoneId, targetZoneId] = side === "before" ? [before, after] : [after, before];
+  const made = await createExtensionRequest(order, { side, zoneId, targetZoneId, km: gap.distance_km });
+  if (!made) return nobodyAsked("none", "No driver is close enough to ask.");
+  return { status: "asked", request_id: made.id, driver_name: made.driver, message: askedText(side, made.driver, gap.distance_km) };
 }
 
 /**
- * No route reaches the buyer: ask the driver before the gap, then the one
- * after it. Called from Find routes when the search comes back empty.
+ * No route reaches the buyer: ask the drivers who could complete one. Called
+ * from Find routes when the search comes back empty, and again after each
+ * answer. Null when a route reaches the buyer after all.
  */
-export async function askForExtension(order: OrderResponse, ctx: OrderContext): Promise<ExtensionAsk> {
-  const pending = await pool.query(
-    `SELECT e.id, u.full_name FROM segment_extension_requests e JOIN users u ON u.id = e.driver_id
-     WHERE e.order_id = $1 AND e.status = 'pending' LIMIT 1`,
-    [order.id]
-  );
-  if (pending.rowCount) {
-    return { status: "waiting", request_id: Number(pending.rows[0].id), driver_name: String(pending.rows[0].full_name) };
-  }
+export async function askForExtension(orderId: number, ctx: OrderContext): Promise<ExtensionAsk | null> {
+  const order = await getOrderById(orderId, ctx);
+  if (!order) throw new OrderError("Order not found", 404);
   let preview;
   try {
-    preview = await previewOrderZoneConnectionsForOrder(order.id, ctx);
+    preview = await previewOrderZoneConnectionsForOrder(orderId, ctx);
   } catch {
-    return { status: "none", request_id: null, driver_name: null };
+    return nobodyAsked("none", "No driver is close enough to ask.");
   }
-  const gap = preview.gap;
-  if (preview.is_connected_to_destination || !gap?.pickup_frontier_zone_id || !gap.destination_frontier_zone_id) {
-    return { status: "none", request_id: null, driver_name: null };
-  }
-  const before = gap.pickup_frontier_zone_id;
-  const after = gap.destination_frontier_zone_id;
-  const asked = await pool.query(
-    `SELECT side, status FROM segment_extension_requests WHERE order_id = $1 AND zone_id = ANY($2::int[]) AND target_zone_id = ANY($2::int[])`,
-    [order.id, [before, after]]
-  );
-  const answered = (side: string) => asked.rows.some((r) => r.side === side);
-  const side: "before" | "after" | null = !answered("before") ? "before" : !answered("after") ? "after" : null;
-  if (!side) return { status: "exhausted", request_id: null, driver_name: null };
-  const id =
-    side === "before"
-      ? await createExtensionRequest(order, "before", before, after, gap.distance_km)
-      : await createExtensionRequest(order, "after", after, before, gap.distance_km);
-  if (id == null) return { status: "none", request_id: null, driver_name: null };
-  const who = await zoneOwner(side === "before" ? before : after);
-  return { status: "asked", request_id: id, driver_name: who?.driver ?? null };
+  if (preview.is_connected_to_destination) return null;
+  const earlier = await earlierExtensions(orderId);
+  const openEnd = preview.pickup_zones.length === 0 || preview.destination_zones.length === 0;
+  const ask = openEnd ? await askForOpenEnds(order, earlier) : await askBesideGap(order, preview.gap, earlier);
+  return preview.approval_note ? { ...ask, message: `${ask.message} ${preview.approval_note}` } : ask;
 }
 
-async function afterExtensionDeclined(extensionId: number, why: string): Promise<void> {
-  const row = (await pool.query(`SELECT * FROM segment_extension_requests WHERE id = $1`, [extensionId])).rows[0];
-  if (!row) return;
-  const order = await getOrderById(Number(row.order_id), SYSTEM);
-  if (!order || CLOSED.has(order.tracking_status)) return;
-  if (row.side === "before") {
-    const otherAsked = await pool.query(
-      `SELECT 1 FROM segment_extension_requests WHERE order_id = $1 AND side = 'after' AND zone_id = $2 AND target_zone_id = $3`,
-      [row.order_id, row.target_zone_id, row.zone_id]
-    );
-    if (!otherAsked.rowCount) {
-      const id = await createExtensionRequest(order, "after", Number(row.target_zone_id), Number(row.zone_id), row.gap_km == null ? null : Number(row.gap_km));
-      if (id != null) return;
-    }
-  }
-  // Both drivers next to the gap said no (or did not answer).
+/** Everyone who could complete the route was asked: tell the seller why, and the buyer. */
+async function tellNobodyIsLeft(order: OrderResponse, why: string): Promise<void> {
   await notifyUsers({
     user_ids: [order.sender_user_id],
     order_id: order.id,
     type: "segment_rejected",
-    title: `No driver can cover the gap on order #${order.id}`,
-    body: `${why} The drivers on both sides of the gap said no. Try again later or cancel the order.`,
+    title: `No driver can complete the route for order #${order.id}`,
+    body: `${why} Search again later or cancel the order.`,
     link: `/routes?orderId=${order.id}`,
   });
   await notifyUsers({
@@ -984,6 +1110,22 @@ async function afterExtensionDeclined(extensionId: number, why: string): Promise
     link: `/purchases/${order.id}`,
   });
 }
+
+/** A driver said no or did not answer: ask the next one, or say that nobody is left. */
+async function afterExtensionDeclined(orderId: number, why: string): Promise<void> {
+  const order = await getOrderById(orderId, SYSTEM);
+  if (!order || CLOSED.has(order.tracking_status)) return;
+  const next = await askForExtension(orderId, { userId: order.sender_user_id, role: "sender" });
+  if (!next || next.status === "asked" || next.status === "waiting") return;
+  await tellNobodyIsLeft(order, `${why} ${next.message}`);
+}
+
+const EXTENSION_WORK: Record<ExtensionSide, string> = {
+  before: "cover the gap",
+  after: "cover the gap",
+  pickup: "collect the package outside their zone",
+  dropoff: "deliver outside their zone",
+};
 
 export async function respondToExtension(
   extensionId: number,
@@ -997,11 +1139,12 @@ export async function respondToExtension(
   if (new Date(row.expires_at).getTime() < Date.now()) throw new InboxError("This request has expired", 409);
   const order = await getOrderById(Number(row.order_id), SYSTEM);
   if (!order || CLOSED.has(order.tracking_status)) throw new InboxError("This order is closed", 409);
+  const side = String(row.side) as ExtensionSide;
+  const driver = (await zoneOwner(Number(row.zone_id)))?.driver || "A driver";
 
   if (!input.accept) {
     await pool.query(`UPDATE segment_extension_requests SET status = 'declined', responded_at = NOW() WHERE id = $1`, [extensionId]);
-    const driver = await zoneOwner(Number(row.zone_id));
-    await afterExtensionDeclined(extensionId, `${driver?.driver ?? "A driver"} declined to cover the gap.`);
+    await afterExtensionDeclined(order.id, `${driver} declined to ${EXTENSION_WORK[side]}.`);
   } else {
     const notApproved = await driverApprovalBlock(driverId);
     if (notApproved) throw new InboxError(notApproved, 409);
@@ -1017,45 +1160,31 @@ export async function respondToExtension(
        SET status = 'accepted', extra_fee = $2, extra_minutes = $3, responded_at = NOW() WHERE id = $1`,
       [extensionId, fee, minutes]
     );
-    const link = await pool.query(
-      `INSERT INTO order_zone_links (order_id, extension_request_id, zone_a_id, zone_b_id, transfer_cells)
-       VALUES ($1, $2, $3, $4, $5::jsonb) RETURNING id`,
-      [row.order_id, extensionId, row.zone_id, row.target_zone_id, JSON.stringify([row.handoff_cell])]
-    );
-    const linkId = -Number(link.rows[0].id);
+    // An address counts as served from the accepted request itself; a gap needs a link for this order.
+    if (row.target_zone_id != null) {
+      await pool.query(
+        `INSERT INTO order_zone_links (order_id, extension_request_id, zone_a_id, zone_b_id, transfer_cells)
+         VALUES ($1, $2, $3, $4, $5::jsonb)`,
+        [row.order_id, extensionId, row.zone_id, row.target_zone_id, JSON.stringify([row.handoff_cell])]
+      );
+    }
+    // The extra fee is part of the driver's price on each route that needs them outside their zone.
     const seller: OrderContext = { userId: order.sender_user_id, role: "sender" };
     const comparison = await recalculateRouteCostsForOrder(order.id, seller);
-    // The extra fee goes on the extending driver's segment of each route that uses the new link.
-    const touched: number[] = [];
-    for (const route of comparison.routes) {
-      const raw = await pool.query(`SELECT connection_ids FROM order_routes WHERE id = $1`, [route.route_id]);
-      const ids: number[] = (() => {
-        const v = raw.rows[0]?.connection_ids;
-        const arr = Array.isArray(v) ? v : typeof v === "string" ? JSON.parse(v) : [];
-        return arr.map(Number);
-      })();
-      if (!ids.includes(linkId)) continue;
-      for (const seg of route.segments) {
-        if (seg.transporter_id !== driverId || seg.final_cost == null) continue;
-        await pool.query(
-          `UPDATE route_segment_costs
-           SET manual_cost = $2, final_cost = $2, cost_status = 'manual', cost_source = 'manual', updated_at = NOW()
-           WHERE id = $1`,
-          [seg.segment_id, Math.round((seg.final_cost + fee) * 100) / 100]
-        );
-        touched.push(route.route_id);
-      }
+    const agreed = `${driver} will ${EXTENSION_WORK[side]} for ${money(fee)} extra (+${minutes} min).`;
+    const next = comparison.routes.length > 0 ? null : await askForExtension(order.id, seller);
+    if (next && next.status !== "asked" && next.status !== "waiting") {
+      await tellNobodyIsLeft(order, `${agreed} But the route is still not complete. ${next.message}`);
+    } else {
+      await notifyUsers({
+        user_ids: [order.sender_user_id],
+        order_id: order.id,
+        type: next ? "general" : "confirmation_request",
+        title: next ? `${driver} said yes on order #${order.id}` : `A route now reaches the buyer on order #${order.id}`,
+        body: next ? `${agreed} The route is not complete yet. ${next.message}` : `${agreed} Choose it on the Routes page.`,
+        link: `/routes?orderId=${order.id}`,
+      });
     }
-    if (touched.length) await recalculateRouteSummaries(touched);
-    const driver = await zoneOwner(Number(row.zone_id));
-    await notifyUsers({
-      user_ids: [order.sender_user_id],
-      order_id: order.id,
-      type: "confirmation_request",
-      title: `A route now reaches the buyer on order #${order.id}`,
-      body: `${driver?.driver ?? "A driver"} will cover the gap for ${money(fee)} extra (+${minutes} min). Choose it on the Routes page.`,
-      link: `/routes?orderId=${order.id}`,
-    });
   }
   const inbox = await listDriverInbox(driverId);
   const updated = inbox.extension_requests.find((e) => e.id === extensionId);
@@ -1308,7 +1437,9 @@ export interface OrderDriverActivity {
     id: number;
     driver_name: string;
     zone_name: string;
-    side: "before" | "after";
+    side: ExtensionSide;
+    /** The gap, or how far the address is outside their zone. */
+    gap_km: number | null;
     status: string;
     extra_fee: number | null;
     extra_minutes: number | null;
@@ -1317,7 +1448,7 @@ export interface OrderDriverActivity {
   }[];
 }
 
-/** What drivers said about an order: change asks, refusals and gap requests (seller and admin). */
+/** What drivers said about an order: change asks, refusals and requests to leave their zone (seller and admin). */
 export async function getOrderDriverActivity(orderId: number, ctx: OrderContext): Promise<OrderDriverActivity> {
   const changes = await listOrderChanges(orderId, ctx);
   const [declines, extensions] = await Promise.all([
@@ -1347,6 +1478,7 @@ export async function getOrderDriverActivity(orderId: number, ctx: OrderContext)
       driver_name: String(r.full_name ?? ""),
       zone_name: String(r.zone_name ?? ""),
       side: r.side,
+      gap_km: r.gap_km == null ? null : Number(r.gap_km),
       status: String(r.status),
       extra_fee: r.extra_fee == null ? null : Number(r.extra_fee),
       extra_minutes: r.extra_minutes == null ? null : Number(r.extra_minutes),
@@ -1596,12 +1728,13 @@ export async function sweepDriverRequests(now: Date = new Date()): Promise<Sweep
   // 2. Extension requests nobody answered.
   const lateExt = await pool.query(
     `UPDATE segment_extension_requests SET status = 'expired', responded_at = NOW()
-     WHERE status = 'pending' AND expires_at < $1 RETURNING id`,
+     WHERE status = 'pending' AND expires_at < $1 RETURNING order_id`,
     [now]
   );
-  for (const row of lateExt.rows) {
-    await afterExtensionDeclined(Number(row.id), "The driver did not answer the extension request in time.");
-    out.expired_extensions += 1;
+  out.expired_extensions += lateExt.rows.length;
+  // Once per order: a driver for each end can run out of time together.
+  for (const orderId of new Set(lateExt.rows.map((r) => Number(r.order_id)))) {
+    await afterExtensionDeclined(orderId, "A driver did not answer the extension request in time.");
   }
 
   // 3. Hand-offs coming up on routes that are moving.

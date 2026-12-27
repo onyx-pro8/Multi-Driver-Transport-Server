@@ -129,7 +129,7 @@ driverInboxRouter.post("/extensions/:id/respond", async (req: AuthenticatedReque
   const parsed = extensionSchema.safeParse(req.body ?? {});
   if (!parsed.success) return invalid(res, parsed.error);
   if (parsed.data.accept && parsed.data.extra_fee == null) {
-    return res.status(400).json({ error: "Enter the extra fee for covering the gap" });
+    return res.status(400).json({ error: "Enter the extra fee for leaving your zone" });
   }
   try {
     res.json(await respondToExtension(id, driverId, parsed.data));

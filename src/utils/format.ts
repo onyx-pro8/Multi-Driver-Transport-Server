@@ -12,3 +12,9 @@ export function quantityText(qty: number, unit: string | null | undefined): stri
   const word = unit ?? "";
   return `${n} ${qty === 1 ? word : (UNIT_PLURALS[word] ?? word)}`.trim();
 }
+
+/** "Ana", "Ana and Bo", "Ana, Bo and Cy". Each name once, blanks left out. */
+export function joinNames(names: string[]): string {
+  const list = [...new Set(names.map((n) => n.trim()).filter(Boolean))];
+  return list.length < 2 ? (list[0] ?? "") : `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`;
+}

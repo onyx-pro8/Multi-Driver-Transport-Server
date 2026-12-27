@@ -727,6 +727,42 @@ async function loadConnectionsByIds(
 }
 
 /**
+ * What drivers asked on top for leaving their zone on this order, by the
+ * position of their zone on the route: at a gap this route crosses, or at the
+ * end (pickup or drop-off) they come to from outside.
+ */
+async function loadExtensionFees(
+  orderId: number,
+  zoneIds: number[],
+  connectionIds: number[],
+  routePurpose: RouteSegmentPurpose,
+): Promise<Map<number, number>> {
+  const agreed = await pool.query(
+    `SELECT e.zone_id, e.side, e.extra_fee, l.id AS link_id
+     FROM segment_extension_requests e
+     LEFT JOIN order_zone_links l ON l.extension_request_id = e.id
+     WHERE e.order_id = $1 AND e.status = 'accepted' AND e.extra_fee > 0`,
+    [orderId],
+  );
+  const fees = new Map<number, number>();
+  for (const row of agreed.rows) {
+    let at: number;
+    if (row.side === "pickup" || row.side === "dropoff") {
+      // A payment route runs the other way, from the buyer to the seller.
+      const first = (row.side === "pickup") !== (routePurpose === "payment");
+      at = first ? 0 : zoneIds.length - 1;
+      if (zoneIds[at] !== Number(row.zone_id)) continue;
+    } else {
+      if (row.link_id == null || !connectionIds.includes(-Number(row.link_id))) continue;
+      at = zoneIds.indexOf(Number(row.zone_id));
+      if (at < 0) continue;
+    }
+    fees.set(at, (fees.get(at) ?? 0) + Number(row.extra_fee));
+  }
+  return fees;
+}
+
+/**
  * Road / maritime / air distance for a single derived segment's from→to endpoints.
  * Used when per-zone internal legs cannot be resolved (e.g. zone-to-zone hops).
  */
@@ -1425,6 +1461,12 @@ export async function calculateRouteCost(
 
   const bookingFeeRate = await getBookingFeeRate();
   const landSpeedKmh = await getLandSpeedKmh();
+  const extensionFees = await loadExtensionFees(
+    order.id,
+    zoneIds,
+    connectionIds,
+    segmentPurpose,
+  );
 
   for (const seg of segments) {
     retainedSegmentIndices.push(seg.segment_index);
@@ -1491,6 +1533,20 @@ export async function calculateRouteCost(
         cost.calculation_breakdown = {
           ...cost.calculation_breakdown,
           total_cost: cost.final_cost ?? cost.calculation_breakdown.total_cost,
+        };
+      }
+    }
+    // A price the driver set themselves already holds what they want for the trip.
+    const extensionFee = extensionFees.get(seg.forward_zone_index) ?? 0;
+    if (extensionFee > 0 && cost.cost_status === "calculated" && cost.calculated_cost != null) {
+      const total = Math.round((cost.calculated_cost + extensionFee) * 100) / 100;
+      cost.calculated_cost = total;
+      cost.final_cost = total;
+      if (cost.calculation_breakdown) {
+        cost.calculation_breakdown = {
+          ...cost.calculation_breakdown,
+          extension_fee: extensionFee,
+          total_cost: total,
         };
       }
     }
