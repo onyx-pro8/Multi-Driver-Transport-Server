@@ -1,9 +1,3 @@
-/** Package size in inches without trailing zeros: "10 × 8 × 6.5 in". */
-export function sizeInches(length: unknown, width: unknown, height: unknown): string {
-  const n = (v: unknown) => String(Number(v));
-  return `${n(length)} × ${n(width)} × ${n(height)} in`;
-}
-
 const UNIT_PLURALS: Record<string, string> = { box: "boxes", meal: "meals" };
 
 /** "2 boxes", "1.5 kg", "1 meal": the same wording the web app uses. */

@@ -34,7 +34,8 @@ import {
 } from "./route_confirmation.service";
 import { resolveHandoverPitstops } from "./zoneCapability.service";
 import { searchApprovedStorages } from "./pitstop.service";
-import { joinNames, sizeInches } from "../utils/format";
+import { describePackages } from "../models/package.model";
+import { joinNames } from "../utils/format";
 import { isPffPaymentMethod } from "../utils/paymentFlow";
 import type { OrderResponse } from "../models/order.model";
 
@@ -1088,7 +1089,7 @@ export async function askForExtension(orderId: number, ctx: OrderContext): Promi
   const earlier = await earlierExtensions(orderId);
   const openEnd = preview.pickup_zones.length === 0 || preview.destination_zones.length === 0;
   const ask = openEnd ? await askForOpenEnds(order, earlier) : await askBesideGap(order, preview.gap, earlier);
-  return preview.approval_note ? { ...ask, message: `${ask.message} ${preview.approval_note}` } : ask;
+  return preview.left_out_note ? { ...ask, message: `${ask.message} ${preview.left_out_note}` } : ask;
 }
 
 /** Everyone who could complete the route was asked: tell the seller why, and the buyer. */
@@ -1394,10 +1395,7 @@ export async function getDriverSegmentView(segmentId: number, driverId: number):
       delivery_date: brief.delivery_date,
       delivery_slot: brief.delivery_slot,
       package_weight_lbs: order?.weight_lbs ?? null,
-      package_dimensions_in:
-        order?.package_length != null && order.package_width != null && order.package_height != null
-          ? sizeInches(order.package_length, order.package_width, order.package_height)
-          : null,
+      package_dimensions_in: order ? describePackages(order.packages) : null,
       tracking_status: brief.tracking_status,
     },
     slot_window: { start: window.start.toISOString(), end: window.end.toISOString() },

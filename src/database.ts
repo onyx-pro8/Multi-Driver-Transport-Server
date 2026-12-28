@@ -367,7 +367,9 @@ export async function ensureSchema(): Promise<void> {
     await client.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS package_dimension_unit TEXT NOT NULL DEFAULT 'cm';`);
     // Pricing engine — package classification + enforced unit defaults.
     await client.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS package_type TEXT;`);
-    await client.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS package_factor NUMERIC(10, 6);`);
+    // Every box adds to the factor and an order can have any number of them, so it has room to grow.
+    await client.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS package_factor NUMERIC(14, 6);`);
+    await client.query(`ALTER TABLE orders ALTER COLUMN package_factor TYPE NUMERIC(14, 6);`);
     await client.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS packages JSONB;`);
     await client.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS weight_lbs NUMERIC(12, 3);`);
     // Backfill canonical lbs column from legacy weight_kg (values were already migrated to lb).
@@ -578,7 +580,8 @@ export async function ensureSchema(): Promise<void> {
     await client.query(`CREATE INDEX IF NOT EXISTS idx_segment_costs_route ON route_segment_costs (route_id);`);
     await client.query(`ALTER TABLE route_segment_costs ADD COLUMN IF NOT EXISTS waiting_cost NUMERIC(12, 2);`);
     await client.query(`ALTER TABLE route_segment_costs ADD COLUMN IF NOT EXISTS booking_fee NUMERIC(12, 2);`);
-    await client.query(`ALTER TABLE route_segment_costs ADD COLUMN IF NOT EXISTS package_factor NUMERIC(10, 6);`);
+    await client.query(`ALTER TABLE route_segment_costs ADD COLUMN IF NOT EXISTS package_factor NUMERIC(14, 6);`);
+    await client.query(`ALTER TABLE route_segment_costs ALTER COLUMN package_factor TYPE NUMERIC(14, 6);`);
     await client.query(`ALTER TABLE route_segment_costs ADD COLUMN IF NOT EXISTS time_hours NUMERIC(10, 4);`);
     await client.query(`ALTER TABLE route_segment_costs DROP CONSTRAINT IF EXISTS route_segment_costs_status_check;`);
     await client.query(

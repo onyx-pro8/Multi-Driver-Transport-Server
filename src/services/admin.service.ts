@@ -13,7 +13,7 @@ import { getOrderById, type OrderContext } from "./order.service";
 import { getOrderRouteLockInfo } from "./orderRouteLock.service";
 import { listMyStorages, type PitStopStorage } from "./pitstop.service";
 import { holdStock, productImageUrl, releaseStock } from "./product.service";
-import { cancelOrder, packagesForListing, tooBigForDelivery, type ListingPackaging } from "./productOrder.service";
+import { cancelOrder, packagesForListing, type ListingPackaging } from "./productOrder.service";
 import { ratingSummary, ratingsFor, type RatingEntry, type RatingSummary, type RatingTargetType } from "./rating.service";
 import { scheduleForDelivery } from "./sellerOrder.service";
 
@@ -1013,8 +1013,6 @@ export async function updateOrderAsAdmin(orderId: number, adminId: number, patch
       box_height_in: size(row.box_height_in),
       box_capacity: size(row.box_capacity),
     };
-    const tooBig = pickup ? null : tooBigForDelivery(packaging, qty);
-    if (tooBig) throw new AdminError(tooBig, 422);
     if (!pickup) {
       const lock = await getOrderRouteLockInfo(orderId);
       if (lock.locked) {

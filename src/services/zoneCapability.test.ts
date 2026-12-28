@@ -28,24 +28,24 @@ describe("zone capability", () => {
   it("explains why a zone can't carry a shipment", () => {
     assert.deepEqual(zoneCapabilityIssues(zone, undefined), []);
     assert.deepEqual(zoneCapabilityIssues(zone, { weight_lbs: 10, slot: "morning" }), []);
-    assert.equal(zoneCapabilityIssues(zone, { weight_lbs: 25 }).length, 1);
-    assert.deepEqual(zoneCapabilityIssues(zone, { temperature: "frozen" }), ["Needs a storage cooler"]);
+    assert.deepEqual(zoneCapabilityIssues(zone, { weight_lbs: 25 }), ["it weighs 25 lb and this driver carries up to 20 lb"]);
+    assert.deepEqual(zoneCapabilityIssues(zone, { temperature: "frozen" }), ["it needs a storage cooler"]);
     assert.deepEqual(zoneCapabilityIssues({ ...zone, cooler_available: true }, { temperature: "frozen" }), []);
-    assert.deepEqual(zoneCapabilityIssues(zone, { slot: "evening" }), ["Not driving in the evening slot"]);
+    assert.deepEqual(zoneCapabilityIssues(zone, { slot: "evening" }), ["this driver does not drive in the evening slot"]);
     assert.deepEqual(zoneCapabilityIssues({ ...zone, time_slots: ["anytime"] }, { slot: "evening" }), []);
   });
 
-  it("reads the largest package from an order", () => {
+  it("reads the whole weight and the largest package from an order", () => {
     const req = packageRequirementsFromOrder({
       packages: JSON.stringify([
-        { weight_lbs: 4, package_length: 10, package_width: 30, package_height: 5 },
+        { weight_lbs: 4, package_length: 10, package_width: 30, package_height: 5, count: 7 },
         { weight_lbs: 12, package_length: 12, package_width: 12, package_height: 12 },
       ]),
       temperature: "chilled",
       delivery_slot: "noon",
     });
     assert.deepEqual(req, {
-      weight_lbs: 12,
+      weight_lbs: 40,
       length_in: 30,
       width_in: 12,
       height_in: 12,

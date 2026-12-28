@@ -120,7 +120,9 @@ const ORDER_FIELDS = `o.id, o.tracking_status, to_char(o.delivery_date, 'YYYY-MM
             o.weight_lbs, o.received_at, o.goods_ready_at,
             o.sender_address, o.sender_lat, o.sender_lng, o.source_name,
             o.destination_address, o.destination_lat, o.destination_lng,
-            CASE WHEN jsonb_typeof(o.packages) = 'array' THEN jsonb_array_length(o.packages) ELSE 1 END AS package_count,
+            CASE WHEN jsonb_typeof(o.packages) = 'array'
+                 THEN (SELECT SUM(COALESCE((pkg->>'count')::int, 1)) FROM jsonb_array_elements(o.packages) AS pkg)
+                 ELSE 1 END AS package_count,
             COALESCE(p.name, NULLIF(o.package_description, ''), 'Order #' || o.id) AS title,
             p.id AS cover_product_id, p.category AS product_category, (SELECT pi.id FROM product_images pi WHERE pi.product_id = p.id ORDER BY pi.position, pi.id LIMIT 1) AS cover_image_id,
             su.full_name AS seller_name, bu.full_name AS buyer_name,

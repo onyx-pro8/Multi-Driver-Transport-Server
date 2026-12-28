@@ -47,7 +47,6 @@ import {
   UpdateOrderStatusRequest,
 } from "../schemas/order.schema";
 import {
-  MAX_PACKAGES,
   normalizeOrderPackages,
   parseOrderPackagesFromStorage,
   rollupOrderTotalsFromPackages,
@@ -582,9 +581,6 @@ export async function createOrder(
       package_height: data.package_height,
     }
   );
-  if (packages.length > MAX_PACKAGES) {
-    throw new OrderError(`At most ${MAX_PACKAGES} packages are allowed`, 400);
-  }
   const packageType: PackageType = packages[0].package_type;
   const packageFactor = totalPackageFactorForEntries(packages);
   const rolledUp = rollupOrderTotalsFromPackages(packages);
@@ -712,9 +708,6 @@ export async function createOrderByReceiver(
       package_height: data.package_height,
     }
   );
-  if (packages.length > MAX_PACKAGES) {
-    throw new OrderError(`At most ${MAX_PACKAGES} packages are allowed`, 400);
-  }
   const packageType: PackageType = packages[0].package_type;
   const packageFactor = totalPackageFactorForEntries(packages);
   const rolledUp = rollupOrderTotalsFromPackages(packages);
@@ -1111,9 +1104,6 @@ export async function updateOrderPackage(
           package_height: data.package_height,
         })
       : existing.packages;
-  if (packages.length > MAX_PACKAGES) {
-    throw new OrderError(`At most ${MAX_PACKAGES} packages are allowed`, 400);
-  }
   const packageType = packages[0]?.package_type ?? existing.package_type ?? "medium";
   const packageFactor = totalPackageFactorForEntries(packages);
   const rolledUp = rollupOrderTotalsFromPackages(packages);

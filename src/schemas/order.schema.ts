@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { latitudeSchema, longitudeSchema } from "./h3.schema";
 import {
-  MAX_PACKAGES,
+  MAX_PACKAGE_SIZES,
   PACKAGE_TYPES,
   normalizeOrderPackages,
 } from "../models/package.model";
@@ -26,6 +26,8 @@ export const orderPackageEntrySchema = z.object({
   package_length: positivePackageNumber("package_length"),
   package_width: positivePackageNumber("package_width"),
   package_height: positivePackageNumber("package_height"),
+  /** How many packages are like this one. */
+  count: z.number().int().min(1).max(1_000_000).optional(),
 });
 
 function resolvePackagesInput(data: {
@@ -64,7 +66,7 @@ export const createReceiverOrderSchema = z.object({
   shipping_method: z.string().trim().max(60).optional().default(""),
   package_description: z.string().trim().max(1000).optional().default(""),
   package_type: packageTypeSchema.optional(),
-  packages: z.array(orderPackageEntrySchema).min(1).max(MAX_PACKAGES).optional(),
+  packages: z.array(orderPackageEntrySchema).min(1).max(MAX_PACKAGE_SIZES).optional(),
   payment_packages: z
     .array(paymentPackageEntrySchema)
     .min(1)
@@ -115,7 +117,7 @@ export const createOrderSchema = z.object({
   package_description: z.string().trim().max(1000).optional().default(""),
   /** @deprecated Use `packages` — kept for single-package clients. */
   package_type: packageTypeSchema.optional(),
-  packages: z.array(orderPackageEntrySchema).min(1).max(MAX_PACKAGES).optional(),
+  packages: z.array(orderPackageEntrySchema).min(1).max(MAX_PACKAGE_SIZES).optional(),
   /** @deprecated Applied to a single package when `packages` is omitted. */
   weight_lbs: positivePackageNumber("weight_lbs").optional().nullable(),
   package_weight_unit: z.literal("lb").optional().default("lb"),
@@ -173,7 +175,7 @@ export const updateOrderStatusSchema = z.object({
 export const updateOrderPackageSchema = z
   .object({
     package_type: packageTypeSchema.optional(),
-    packages: z.array(orderPackageEntrySchema).min(1).max(MAX_PACKAGES).optional(),
+    packages: z.array(orderPackageEntrySchema).min(1).max(MAX_PACKAGE_SIZES).optional(),
     weight_lbs: positivePackageNumber("weight_lbs").optional().nullable(),
     package_length: positivePackageNumber("package_length").optional().nullable(),
     package_width: positivePackageNumber("package_width").optional().nullable(),

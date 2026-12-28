@@ -270,8 +270,8 @@ export interface OrderDraftPreview {
   schedule_inactive_zones: ScheduleInactiveZone[];
   /** Zones left out because they can't carry this package (size, weight, cooler, slot). */
   capability_excluded_zones: CapabilityExcludedZone[];
-  /** No route yet, and a driver who only waits for the System Admin's approval would help: who, in words. */
-  approval_note: string | null;
+  /** No route yet, but there would be with drivers who were left out: who, and why, in words. */
+  left_out_note: string | null;
 }
 
 export interface CapabilityExcludedZone {
@@ -1406,7 +1406,7 @@ function describeStatus(
       : "A driver needs to add a zone there first.";
     return {
       status: pickupCount === 0 ? "no_pickup_zone" : "no_destination_zone",
-      message: `No driver's zone covers ${where} yet. ${next}`,
+      message: `No driver who can take this order covers ${where} yet. ${next}`,
     };
   }
   if (isConnected) {
@@ -1504,57 +1504,88 @@ async function loadRoutingInputs(input: OrderDraftPreviewInput) {
   return { allZones, allConnections, pickupIdsRaw, destIdsRaw, now, zones, capabilityExcluded };
 }
 
-/**
- * Drivers the System Admin has not approved yet are left out of routes. When
- * one of them would complete the route, or covers an end nobody else covers,
- * say who, so the order doesn't look as if there were no driver at all.
- */
-async function describeWaitingDrivers(
-  input: OrderDraftPreviewInput,
-  usable: {
-    zones: ZoneMeta[];
-    connections: ConnectionRow[];
-    pickupIds: Set<number>;
-    destIds: Set<number>;
-    now: Date;
-    maxDepth: number;
-    extraHops: number;
-  }
-): Promise<string | null> {
-  const waiting = (await loadAllAvailableZoneMeta("waiting")).filter(
-    (z) =>
-      isZoneScheduleActive(zoneMetaScheduleFields(z), usable.now) &&
-      zoneCapabilityIssues(z.capability, input.requirements).length === 0
-  );
-  if (waiting.length === 0) return null;
-  const waitingById = new Map(waiting.map((z) => [z.id, z]));
-  const waitingIds = [...waitingById.keys()];
-  const [atPickup, atDest] = await Promise.all([
-    zonesCovering(waitingIds, input.source_lat, input.source_lng),
-    zonesCovering(waitingIds, input.destination_lat, input.destination_lng),
-  ]);
+/** The zones a route may use now, and which of them serve each end. */
+interface UsableNetwork {
+  zones: ZoneMeta[];
+  connections: ConnectionRow[];
+  pickupIds: Set<number>;
+  destIds: Set<number>;
+  maxDepth: number;
+  extraHops: number;
+}
 
-  const waitingOn = (chain: OrderDraftChain) => chain.zone_ids.filter((id) => waitingById.has(id));
+/**
+ * What zones that were left out would do for this route: complete it (the
+ * fewest of them that can), or else cover an end that no usable zone covers.
+ */
+function helpOfLeftOutZones(
+  leftOut: Set<number>,
+  atPickup: Set<number>,
+  atDest: Set<number>,
+  usable: UsableNetwork
+): { zoneIds: number[]; does: "route" | "pickup" | "dropoff" }[] {
+  const among = (ids: Iterable<number>) => [...ids].filter((id) => leftOut.has(id));
   const complete = enumerateChains(
-    [...usable.pickupIds, ...atPickup],
-    new Set([...usable.destIds, ...atDest]),
-    buildAdjacency(usable.connections, new Set([...usable.zones.map((z) => z.id), ...waitingIds])),
+    [...usable.pickupIds, ...among(atPickup)],
+    new Set([...usable.destIds, ...among(atDest)]),
+    buildAdjacency(usable.connections, new Set([...usable.zones.map((z) => z.id), ...leftOut])),
     usable.maxDepth,
     usable.extraHops
-  ).chains.sort((a, b) => waitingOn(a).length - waitingOn(b).length)[0];
-  const say = (ids: Iterable<number>, one: string, several: string): string | null => {
-    const names = [...new Set([...ids].map((id) => waitingById.get(id)!.transport_name))];
-    if (names.length === 0) return null;
+  )
+    .chains.map((chain) => among(chain.zone_ids))
+    .sort((a, b) => a.length - b.length)[0];
+  if (complete) return [{ zoneIds: complete, does: "route" }];
+  return [
+    { zoneIds: usable.pickupIds.size === 0 ? among(atPickup) : [], does: "pickup" as const },
+    { zoneIds: usable.destIds.size === 0 ? among(atDest) : [], does: "dropoff" as const },
+  ].filter((help) => help.zoneIds.length > 0);
+}
+
+/** Drivers whose zone is on the way but who can't take this order: who, and why (the first two). */
+function describeUnfitDrivers(
+  excluded: CapabilityExcludedZone[],
+  atPickup: Set<number>,
+  atDest: Set<number>,
+  usable: UsableNetwork
+): string[] {
+  if (excluded.length === 0) return [];
+  const byId = new Map(excluded.map((z) => [z.zone_id, z]));
+  return helpOfLeftOutZones(new Set(byId.keys()), atPickup, atDest, usable).flatMap(({ zoneIds }) =>
+    zoneIds.slice(0, 2).map((id) => {
+      const zone = byId.get(id)!;
+      const does = atPickup.has(id) ? "covers the pickup" : atDest.has(id) ? "covers the drop-off" : "is on the way";
+      return `${zone.transport_name}'s zone ${does} but can't take this order: ${zone.reasons.join(", and ")}.`;
+    })
+  );
+}
+
+const WAITING_DRIVERS_WOULD = {
+  route: ["completes the route", "together complete the route"],
+  pickup: ["covers the pickup", "cover the pickup"],
+  dropoff: ["covers the drop-off", "cover the drop-off"],
+} as const;
+
+/** Drivers who would help but whom the System Admin has not approved yet, so routes leave them out. */
+async function describeWaitingDrivers(input: OrderDraftPreviewInput, now: Date, usable: UsableNetwork): Promise<string[]> {
+  const waiting = (await loadAllAvailableZoneMeta("waiting")).filter(
+    (z) =>
+      isZoneScheduleActive(zoneMetaScheduleFields(z), now) &&
+      zoneCapabilityIssues(z.capability, input.requirements).length === 0
+  );
+  if (waiting.length === 0) return [];
+  const driverOf = new Map(waiting.map((z) => [z.id, z.transport_name]));
+  const ids = [...driverOf.keys()];
+  const [atPickup, atDest] = await Promise.all([
+    zonesCovering(ids, input.source_lat, input.source_lng),
+    zonesCovering(ids, input.destination_lat, input.destination_lng),
+  ]);
+  return helpOfLeftOutZones(new Set(ids), atPickup, atDest, usable).map(({ zoneIds, does }) => {
+    const names = [...new Set(zoneIds.map((id) => driverOf.get(id)!))];
+    const [one, several] = WAITING_DRIVERS_WOULD[does];
     return names.length === 1
       ? `${names[0]}'s zone ${one}, but the System Admin has not approved this driver yet.`
       : `The zones of ${joinNames(names)} ${several}, but the System Admin has not approved these drivers yet.`;
-  };
-  if (complete) return say(waitingOn(complete), "completes the route", "together complete the route");
-  const notes = [
-    usable.pickupIds.size === 0 ? say(atPickup, "covers the pickup", "cover the pickup") : null,
-    usable.destIds.size === 0 ? say(atDest, "covers the drop-off", "cover the drop-off") : null,
-  ].filter((note): note is string => note != null);
-  return notes.length ? notes.join(" ") : null;
+  });
 }
 
 /**
@@ -1740,17 +1771,15 @@ export async function previewOrderZoneConnectionsByCoordinates(
     summaryById.size,
     input.can_extend !== false
   );
-  const approvalNote = isConnected
-    ? null
-    : await describeWaitingDrivers(input, {
-        zones,
-        connections: allConnections,
-        pickupIds,
-        destIds,
-        now,
-        maxDepth,
-        extraHops,
-      });
+  let leftOutNote: string | null = null;
+  if (!isConnected) {
+    const usable: UsableNetwork = { zones, connections: allConnections, pickupIds, destIds, maxDepth, extraHops };
+    const notes = [
+      ...describeUnfitDrivers(capabilityExcluded, pickupIdsRaw, destIdsRaw, usable),
+      ...(await describeWaitingDrivers(input, now, usable)),
+    ];
+    leftOutNote = notes.join(" ") || null;
+  }
 
   const pickupZoneSummaries = pickupZones
     .map((z) => summaryById.get(z.id))
@@ -1788,12 +1817,12 @@ export async function previewOrderZoneConnectionsByCoordinates(
     transfer_cells: Array.from(transferCellSet),
     is_connected_to_destination: isConnected,
     status: described.status,
-    message: approvalNote ? `${described.message} ${approvalNote}` : described.message,
+    message: leftOutNote ? `${described.message} ${leftOutNote}` : described.message,
     possible_connection_chains: await withHandoverPitstops(chains),
     gap,
     schedule_inactive_zones: scheduleInactiveZones,
     capability_excluded_zones: capabilityExcluded,
-    approval_note: approvalNote,
+    left_out_note: leftOutNote,
   };
 }
 

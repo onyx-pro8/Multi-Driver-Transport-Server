@@ -49,7 +49,7 @@ import {
 } from "./costCalculation.service";
 import { resolveLandLegRoute } from "./roadRouting.service";
 import { computeSeaRouteDistanceKm } from "./seaRoute.service";
-import { sizeInches } from "../utils/format";
+import { describePackages } from "../models/package.model";
 import {
   ExternalQuoteError,
   fetchExternalQuote,
@@ -2416,12 +2416,7 @@ async function loadOrderRouteConnectivity(orderRow: OrderResponse): Promise<{
 }
 
 function orderPackageFieldsForComparison(orderRow: OrderResponse) {
-  const dims =
-    orderRow.package_length != null &&
-    orderRow.package_width != null &&
-    orderRow.package_height != null
-      ? sizeInches(orderRow.package_length, orderRow.package_width, orderRow.package_height)
-      : orderRow.dimensions || null;
+  const dims = describePackages(orderRow.packages);
   const weightLbs =
     orderRow.weight_lbs != null ? Number(orderRow.weight_lbs) : null;
   return { dims, weightLbs };
@@ -2778,15 +2773,6 @@ export async function listTransporterQuoteRequests(
     }
     affectedRoutes.sort((a, b) => a.route_label.localeCompare(b.route_label));
 
-    const dims =
-      primary.package_length != null &&
-      primary.package_width != null &&
-      primary.package_height != null
-        ? sizeInches(primary.package_length, primary.package_width, primary.package_height)
-        : primary.dimensions != null
-          ? String(primary.dimensions)
-          : null;
-
     items.push({
       order_id: Number(primary.order_id),
       order_status: String(primary.order_status),
@@ -2808,7 +2794,7 @@ export async function listTransporterQuoteRequests(
         primary.package_type != null ? String(primary.package_type) : null,
       package_weight_lbs:
         primary.weight_lbs != null ? Number(primary.weight_lbs) : null,
-      package_dimensions_in: dims,
+      package_dimensions_in: order ? describePackages(order.packages) : null,
       priced_zone_id: group.pricedZoneId,
       route_id: Number(primary.route_id),
       route_label: String(primary.route_label),

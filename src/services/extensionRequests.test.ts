@@ -47,7 +47,7 @@ test("the nearest driver goes to a pickup no zone covers, and the extra fee is i
   const m = await openMarket();
   const [dan, eve] = m.drivers;
   const orderId = await orderBetween(m, { pickup: WEST_PICKUP });
-  assert.match((await previewOrderZoneConnectionsForOrder(orderId, sellerOf(m))).message, /No driver's zone covers the pickup yet\. The nearest driver within 25 km/);
+  assert.match((await previewOrderZoneConnectionsForOrder(orderId, sellerOf(m))).message, /No driver who can take this order covers the pickup yet\. The nearest driver within 25 km/);
 
   const search = await requestRoutes(orderId, sellerOf(m));
   assert.equal(search.comparison.routes.length, 0);
@@ -176,27 +176,60 @@ test("the seller is told when a driver only waits for approval", { skip: needsDa
 
   await wait(dan, "pending");
   let preview = await previewOrderZoneConnectionsForOrder(order.id, sellerOf(m));
-  assert.equal(preview.approval_note, "Dan Driver's zone completes the route, but the System Admin has not approved this driver yet.");
-  assert.ok(preview.message.endsWith(preview.approval_note!));
+  assert.equal(preview.left_out_note, "Dan Driver's zone completes the route, but the System Admin has not approved this driver yet.");
+  assert.ok(preview.message.endsWith(preview.left_out_note!));
   const search = await requestRoutes(order.id, sellerOf(m));
-  assert.ok(search.extension?.message.endsWith(preview.approval_note!));
+  assert.ok(search.extension?.message.endsWith(preview.left_out_note!));
 
   await wait(eve, "pending");
   preview = await previewOrderZoneConnectionsForOrder(order.id, sellerOf(m));
   assert.equal(
-    preview.approval_note,
+    preview.left_out_note,
     "The zones of Dan Driver and Eve Driver together complete the route, but the System Admin has not approved these drivers yet."
   );
 
   // A driver who was turned down is not one who waits.
   await wait(dan, "rejected");
   preview = await previewOrderZoneConnectionsForOrder(order.id, sellerOf(m));
-  assert.equal(preview.approval_note, "Eve Driver's zone covers the drop-off, but the System Admin has not approved this driver yet.");
+  assert.equal(preview.left_out_note, "Eve Driver's zone covers the drop-off, but the System Admin has not approved this driver yet.");
 
   await wait(dan, "approved");
   await wait(eve, "approved");
   preview = await previewOrderZoneConnectionsForOrder(order.id, buyerOf(m));
-  assert.deepEqual([preview.status, preview.approval_note], ["connected", null]);
+  assert.deepEqual([preview.status, preview.left_out_note], ["connected", null]);
+});
+
+test("an order can have any number of boxes, and a driver's maximum is for the whole order", { skip: needsDatabase }, async () => {
+  const m = await openMarket();
+  const [dan, eve] = m.drivers;
+  // 24 boxes of 5 lb: each is far below what a driver carries, together they are 120 lb.
+  const order = await placeOrder(m, await addListing(m), { quantity: 24 });
+  assert.deepEqual(order.packages.map((p) => [p.count, p.weight_lbs]), [[24, 5]]);
+  assert.deepEqual([order.weight_lbs, order.dimensions], [120, "24 packages of 10 × 8 × 6 in"]);
+  await acceptOrder(order.id, sellerOf(m));
+  const carries = (zoneId: number, lbs: number) => pool.query(`UPDATE driver_zones SET max_weight_lbs = $2 WHERE id = $1`, [zoneId, lbs]);
+
+  await carries(m.zones[0], 119);
+  const search = await requestRoutes(order.id, sellerOf(m));
+  assert.equal(search.comparison.routes.length, 0);
+  const why = "Dan Driver's zone covers the pickup but can't take this order: it weighs 120 lb and this driver carries up to 119 lb.";
+  assert.ok((await previewOrderZoneConnectionsForOrder(order.id, sellerOf(m))).message.endsWith(why));
+  // Eve carries enough and is close by, so she is asked to come to the pickup.
+  assert.equal(search.extension?.driver_name, "Eve Driver");
+  assert.ok(search.extension?.message.endsWith(why));
+
+  await carries(m.zones[0], 120);
+  const { comparison } = await requestRoutes(order.id, sellerOf(m));
+  const route = comparison.routes.find((r) => r.segments.length === 2)!;
+  assert.deepEqual(route.segments.map((s) => s.transporter_id), [dan, eve]);
+  // 10 × 8 × 6 in is a medium-small package, factor 0.022, and every box counts.
+  assert.equal(route.segments[0].package_factor, 0.528);
+  assert.equal(comparison.package_dimensions_in, "24 packages of 10 × 8 × 6 in");
+  await selectRoute(order.id, route.route_id, m.seller, sellerOf(m));
+  const [request] = (await listDriverInbox(dan)).cost_requests;
+  assert.deepEqual([request.package_weight_lbs, request.package_dimensions_in], [120, "24 packages of 10 × 8 × 6 in"]);
+  for (const s of route.segments) await confirmSegment(s.segment_id, s.transporter_id, driverCtx(s.transporter_id));
+  assert.equal((await listTrackedDeliveries(sellerOf(m))).items.find((d) => d.order_id === order.id)?.packages, 24);
 });
 
 test("a gap between two zones: the driver before it is asked, then the one after it", { skip: needsDatabase }, async () => {

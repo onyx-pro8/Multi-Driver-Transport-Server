@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-  boxesForQuantity,
+  describePackages,
+  parseOrderPackagesFromStorage,
+  rollupOrderTotalsFromPackages,
+  totalPackageFactorForEntries,
+} from "../models/package.model";
+import {
   packageTypeForSize,
   packagesForBoxes,
   packagesForListing,
   packagesForProduct,
-  tooBigForDelivery,
   type ListingPackaging,
 } from "./productOrder.service";
 
@@ -19,8 +23,8 @@ describe("packagesForBoxes", () => {
   it("fills the seller's boxes and puts the rest in the last one", () => {
     const parcels = packagesForBoxes(tenPounds, 1, 25);
     assert.deepEqual(
-      parcels.map((p) => p.weight_lbs),
-      [10, 10, 5]
+      parcels.map((p) => [p.count ?? 1, p.weight_lbs]),
+      [[2, 10], [1, 5]]
     );
     assert.ok(parcels.every((p) => p.package_length === 16 && p.package_width === 12 && p.package_height === 10));
   });
@@ -40,14 +44,35 @@ describe("packagesForBoxes", () => {
     );
   });
 
-  it("keeps a pick-up order of more than six boxes as six stacks with the right total", () => {
-    const parcels = packagesForBoxes(tenPounds, 1, 95);
-    assert.equal(boxesForQuantity(10, 95), 10);
-    assert.deepEqual(
-      parcels.map((p) => p.package_height),
-      [20, 20, 20, 20, 10, 10]
-    );
-    assert.equal(parcels.reduce((sum, p) => sum + p.weight_lbs, 0), 95);
+  it("takes any number of boxes", () => {
+    const [full, ...rest] = packagesForBoxes(tenPounds, 1, 2000);
+    assert.deepEqual([full.count, full.weight_lbs, full.package_height, rest.length], [200, 10, 10, 0]);
+    // Quantities that a computer cannot write exactly still fill whole boxes.
+    assert.deepEqual(packagesForBoxes({ ...tenPounds, capacity: 0.1 }, 1, 0.3).map((p) => p.count), [3]);
+  });
+});
+
+describe("the totals of an order", () => {
+  const order = packagesForBoxes(tenPounds, 1, 95);
+
+  it("weighs and prices every box", () => {
+    assert.equal(rollupOrderTotalsFromPackages(order).weight_lbs, 95);
+    // 16 × 12 × 10 in is a medium package, factor 0.05.
+    assert.equal(packageTypeForSize(16, 12, 10), "medium");
+    assert.equal(totalPackageFactorForEntries(order), 0.5);
+  });
+
+  it("says how many packages there are of each size", () => {
+    assert.equal(describePackages(order), "10 packages of 16 × 12 × 10 in");
+    assert.equal(describePackages(packagesForBoxes(tenPounds, 1, 4)), "16 × 12 × 10 in");
+    const small = { package_type: "small" as const, weight_lbs: 1, package_length: 8, package_width: 6, package_height: 4 };
+    assert.equal(describePackages([...order, small]), "10 packages of 16 × 12 × 10 in · 1 package of 8 × 6 × 4 in");
+  });
+
+  it("is read back from the database with its counts, and older orders without them", () => {
+    assert.deepEqual(parseOrderPackagesFromStorage(JSON.parse(JSON.stringify(order))), order);
+    const older = Array.from({ length: 6 }, () => ({ ...order[1] }));
+    assert.equal(describePackages(parseOrderPackagesFromStorage(older)), "6 packages of 16 × 12 × 10 in");
   });
 });
 
@@ -86,40 +111,12 @@ describe("packagesForListing", () => {
   });
 });
 
-describe("tooBigForDelivery", () => {
-  it("lets one delivery take up to six boxes", () => {
-    assert.equal(tooBigForDelivery(listing({}), 60), null);
-  });
-
-  it("says how much one delivery takes when the order needs more boxes", () => {
-    assert.equal(tooBigForDelivery(listing({}), 61), "One delivery takes up to 6 of the seller's boxes, which is 60 lb.");
-  });
-
-  it("has no limit for a listing from before the shipping box", () => {
-    assert.equal(tooBigForDelivery(listing({ box_capacity: null }), 500), null);
-  });
-});
-
 describe("packagesForProduct", () => {
-  it("makes one parcel per unit up to six", () => {
-    const parcels = packagesForProduct(box, 3);
-    assert.equal(parcels.length, 3);
-    assert.ok(parcels.every((p) => p.weight_lbs === 2 && p.package_height === 4));
-  });
-
-  it("stacks extra units along the shortest side when there are more than six", () => {
-    const parcels = packagesForProduct(box, 8);
-    assert.equal(parcels.length, 6);
-    assert.deepEqual(
-      parcels.map((p) => p.package_height),
-      [8, 8, 4, 4, 4, 4]
-    );
-    assert.equal(parcels.reduce((sum, p) => sum + p.weight_lbs, 0), 16);
-  });
-
-  it("counts a part unit as one", () => {
-    assert.equal(packagesForProduct(box, 2.5).length, 3);
-    assert.equal(packagesForProduct(box, 0.4).length, 1);
+  it("makes one package per unit, and counts a part unit as one", () => {
+    const countOf = (quantity: number) => packagesForProduct(box, quantity).map((p) => [p.count ?? 1, p.weight_lbs, p.package_height]);
+    assert.deepEqual(countOf(8), [[8, 2, 4]]);
+    assert.deepEqual(countOf(2.5), [[3, 2, 4]]);
+    assert.deepEqual(countOf(0.4), [[1, 2, 4]]);
   });
 
   it("keeps the two longest sides as length and width", () => {
