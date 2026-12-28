@@ -12,14 +12,18 @@ export const PACKAGE_TYPES = [
 
 export type PackageType = (typeof PACKAGE_TYPES)[number];
 
-export const MAX_PACKAGES = 6;
+/** How many different package sizes one order can list. How many there are of each has no limit. */
+export const MAX_PACKAGE_SIZES = 50;
 
 export interface OrderPackageEntry {
   package_type: PackageType;
+  /** Of one package, like its sides. */
   weight_lbs: number;
   package_length: number;
   package_width: number;
   package_height: number;
+  /** How many packages are like this one; left out for a single one. */
+  count?: number;
 }
 
 export interface OrderPackageLegacyTotals {
@@ -68,18 +72,29 @@ export function packageFactorForType(type: PackageType): number {
   return PACKAGE_FACTORS[type];
 }
 
-export function totalPackageFactorForTypes(types: readonly PackageType[]): number {
-  return types.reduce((sum, type) => sum + packageFactorForType(type), 0);
-}
-
+/** Every package adds the factor of its type. */
 export function totalPackageFactorForEntries(packages: readonly OrderPackageEntry[]): number {
-  return totalPackageFactorForTypes(packages.map((p) => p.package_type));
+  const total = packages.reduce((sum, p) => sum + packageFactorForType(p.package_type) * (p.count ?? 1), 0);
+  return Math.round(total * 1e6) / 1e6;
 }
 
 export function formatPackageDimensions(entry: Pick<OrderPackageEntry, "package_length" | "package_width" | "package_height">): string {
   return `${entry.package_length} × ${entry.package_width} × ${entry.package_height} in`;
 }
 
+/** "14 × 10 × 6 in", or "24 packages of 14 × 10 × 6 in · 1 package of 8 × 6 × 4 in". */
+export function describePackages(packages: readonly OrderPackageEntry[]): string {
+  const bySize = new Map<string, number>();
+  for (const p of packages) {
+    const size = formatPackageDimensions(p);
+    bySize.set(size, (bySize.get(size) ?? 0) + (p.count ?? 1));
+  }
+  const sizes = [...bySize];
+  if (sizes.length === 1 && sizes[0][1] === 1) return sizes[0][0];
+  return sizes.map(([size, n]) => `${n} package${n === 1 ? "" : "s"} of ${size}`).join(" · ");
+}
+
+/** The order's whole weight, its longest sides and its packages in words. */
 export function rollupOrderTotalsFromPackages(packages: readonly OrderPackageEntry[]): {
   weight_lbs: number;
   package_length: number;
@@ -87,18 +102,12 @@ export function rollupOrderTotalsFromPackages(packages: readonly OrderPackageEnt
   package_height: number;
   dimensions: string;
 } {
-  const weight_lbs = round3(packages.reduce((sum, p) => sum + p.weight_lbs, 0));
+  const weight_lbs = round3(packages.reduce((sum, p) => sum + p.weight_lbs * (p.count ?? 1), 0));
   const package_length = Math.max(...packages.map((p) => p.package_length));
   const package_width = Math.max(...packages.map((p) => p.package_width));
   const package_height = Math.max(...packages.map((p) => p.package_height));
-  const dimensions =
-    packages.length === 1
-      ? formatPackageDimensions(packages[0])
-      : packages
-          .map((p, i) => `#${i + 1}: ${formatPackageDimensions(p)}`)
-          .join(" · ");
 
-  return { weight_lbs, package_length, package_width, package_height, dimensions };
+  return { weight_lbs, package_length, package_width, package_height, dimensions: describePackages(packages) };
 }
 
 export function defaultOrderPackageEntry(type: PackageType = "medium"): OrderPackageEntry {
@@ -135,12 +144,14 @@ function parsePackageEntry(
     return null;
   }
 
+  const count = Math.floor(positiveNumber(row.count) ?? 1);
   return {
     package_type: row.package_type,
     weight_lbs,
     package_length,
     package_width,
     package_height,
+    ...(count > 1 ? { count } : {}),
   };
 }
 
@@ -154,7 +165,7 @@ export function normalizeOrderPackages(
       .map((item) => parsePackageEntry(item, legacyTotals))
       .filter((item): item is OrderPackageEntry => item != null);
     if (parsed.length > 0) {
-      return parsed.slice(0, MAX_PACKAGES);
+      return parsed;
     }
   }
   const type = legacyType ?? "medium";
@@ -186,7 +197,7 @@ export function parseOrderPackagesFromStorage(
         .map((item) => parsePackageEntry(item, applyLegacy))
         .filter((item): item is OrderPackageEntry => item != null);
       if (entries.length > 0) {
-        return entries.slice(0, MAX_PACKAGES);
+        return entries;
       }
     }
   }

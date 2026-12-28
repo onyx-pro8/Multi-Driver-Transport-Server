@@ -27,7 +27,7 @@ export interface Market {
   storage: number;
 }
 
-async function addZone(driver: number, name: string, at: { lat: number; lng: number }, fee: number, currency: string, storage: number): Promise<number> {
+export async function addZone(driver: number, name: string, at: { lat: number; lng: number }, fee: number, currency: string, storage: number): Promise<number> {
   const result = await pool.query(
     `INSERT INTO driver_zones
        (owner_user_id, driver_name, zone_name, resolution, h3_cells, transport_modes, transport_mode, rate_cost, currency,

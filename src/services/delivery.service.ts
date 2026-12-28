@@ -120,7 +120,9 @@ const ORDER_FIELDS = `o.id, o.tracking_status, to_char(o.delivery_date, 'YYYY-MM
             o.weight_lbs, o.received_at, o.goods_ready_at,
             o.sender_address, o.sender_lat, o.sender_lng, o.source_name,
             o.destination_address, o.destination_lat, o.destination_lng,
-            CASE WHEN jsonb_typeof(o.packages) = 'array' THEN jsonb_array_length(o.packages) ELSE 1 END AS package_count,
+            CASE WHEN jsonb_typeof(o.packages) = 'array'
+                 THEN (SELECT SUM(COALESCE((pkg->>'count')::int, 1)) FROM jsonb_array_elements(o.packages) AS pkg)
+                 ELSE 1 END AS package_count,
             COALESCE(p.name, NULLIF(o.package_description, ''), 'Order #' || o.id) AS title,
             p.id AS cover_product_id, p.category AS product_category, (SELECT pi.id FROM product_images pi WHERE pi.product_id = p.id ORDER BY pi.position, pi.id LIMIT 1) AS cover_image_id,
             su.full_name AS seller_name, bu.full_name AS buyer_name,
@@ -268,7 +270,7 @@ async function buildDeliveries(rows: Row[]): Promise<TrackedDelivery[]> {
   const orderLinkIds = linkIds.filter((id) => id < 0).map((id) => -id);
   const zoneIds = allIds(zonesByRoute);
   const none = { rows: [] as Row[] };
-  const [connections, orderLinks, zones] = await Promise.all([
+  const [connections, orderLinks, zones, reaches] = await Promise.all([
     connectionIds.length
       ? pool.query(`SELECT id, recommended_transfer_cell, transfer_cells FROM zone_connections WHERE id = ANY($1::int[])`, [connectionIds])
       : none,
@@ -288,6 +290,12 @@ async function buildDeliveries(rows: Row[]): Promise<TrackedDelivery[]> {
           [zoneIds]
         )
       : none,
+    // Drivers who agreed to go to the pickup or the drop-off from outside their zone.
+    pool.query(
+      `SELECT order_id, zone_id, side, gap_km, extra_fee FROM segment_extension_requests
+       WHERE order_id = ANY($1::int[]) AND status = 'accepted' AND side IN ('pickup', 'dropoff')`,
+      [orderIds]
+    ),
   ]);
   const linkPoint = new Map<number, Point | null>();
   for (const c of connections.rows) {
@@ -366,13 +374,23 @@ async function buildDeliveries(rows: Row[]): Promise<TrackedDelivery[]> {
       (paymentRoute && phaseLegDelivered(legStatus as SegmentLegStatus[]));
     const delivered = status === "DELIVERED" || (paymentRoute && paymentArrived);
     const droppedAt = (i: number) => USED_PITSTOP.includes(String(bookingAt(i)?.status ?? ""));
-    // The extension on either side of a leg belongs to it when its own zone made the offer.
+    // The extension on either side of a leg belongs to it when its own zone made the offer,
+    // and so does the trip to the seller or the buyer from outside that zone.
     const extensionOf = (i: number) => {
+      const agreed: { km: number | null; fee: number | null }[] = [];
       for (const link of [links[i - 1], links[i]]) {
         const ext = link != null ? extensions.get(link) : undefined;
-        if (ext && ext.zoneId === routeZones[i]) return { km: ext.km, fee: ext.fee };
+        if (ext && ext.zoneId === routeZones[i]) agreed.push(ext);
       }
-      return null;
+      const ends = [i === 0 ? "pickup" : "", i === routeLegs.length - 1 ? "dropoff" : ""];
+      for (const r of reaches.rows) {
+        if (paymentRoute || Number(r.order_id) !== orderId || Number(r.zone_id) !== routeZones[i]) continue;
+        if (ends.includes(String(r.side))) agreed.push({ km: num(r.gap_km), fee: num(r.extra_fee) });
+      }
+      if (agreed.length === 0) return null;
+      const sum = (values: (number | null)[]) =>
+        values.every((v) => v == null) ? null : Math.round(values.reduce<number>((t, v) => t + (v ?? 0), 0) * 100) / 100;
+      return { km: sum(agreed.map((a) => a.km)), fee: sum(agreed.map((a) => a.fee)) };
     };
     const legStates: DeliveryLeg[] = routeLegs.map((l, i) => {
       const done = delivered || started.slice(i + 1).some(Boolean) || droppedAt(i);

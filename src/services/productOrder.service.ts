@@ -10,7 +10,6 @@ import {
 } from "../models/mdtms.model";
 import type { OrderResponse } from "../models/order.model";
 import {
-  MAX_PACKAGES,
   rollupOrderTotalsFromPackages,
   totalPackageFactorForEntries,
   type OrderPackageEntry,
@@ -79,33 +78,29 @@ export function packageTypeForSize(length: number, width: number, height: number
   return "extra_large";
 }
 
+/** `count` equal packages; `weight` and the sides are of one, longest side first. */
+function equalPackages(sides: [number, number, number], weight: number, count: number): OrderPackageEntry {
+  const [a, b, c] = [...sides].sort((x, y) => y - x);
+  return {
+    package_type: packageTypeForSize(a, b, c),
+    weight_lbs: Math.max(0.001, Math.round(weight * 1000) / 1000),
+    package_length: a,
+    package_width: b,
+    package_height: c,
+    ...(count > 1 ? { count } : {}),
+  };
+}
+
 /**
  * For listings from before the shipping box, which only know the size of one
- * unit: listing × quantity as parcels. Whole units are stacked along the
- * shortest side into at most MAX_PACKAGES parcels; part units count as one.
+ * unit: every unit is a package, and a part unit counts as one.
  */
 export function packagesForProduct(
   unit: { length: number; width: number; height: number; weight: number },
   quantity: number
 ): OrderPackageEntry[] {
   const units = Math.max(1, Math.ceil(quantity - 1e-9));
-  const parcels = Math.min(MAX_PACKAGES, units);
-  const base = Math.floor(units / parcels);
-  const extra = units % parcels;
-  const [a, b, c] = [unit.length, unit.width, unit.height].sort((x, y) => y - x);
-  const entries: OrderPackageEntry[] = [];
-  for (let i = 0; i < parcels; i += 1) {
-    const n = base + (i < extra ? 1 : 0);
-    const height = Math.round(c * n * 100) / 100;
-    entries.push({
-      package_type: packageTypeForSize(a, b, height),
-      weight_lbs: Math.round(unit.weight * n * 1000) / 1000,
-      package_length: a,
-      package_width: b,
-      package_height: height,
-    });
-  }
-  return entries;
+  return [equalPackages([unit.length, unit.width, unit.height], unit.weight, units)];
 }
 
 /** The box the seller ships in (inches) and how many of the listing's unit one box holds. */
@@ -137,38 +132,23 @@ export function shippingBox(p: ListingPackaging): ShippingBox | null {
 }
 
 /** Boxes an order of `quantity` fills; a part-full box counts as one. */
-export function boxesForQuantity(capacity: number, quantity: number): number {
+function boxesForQuantity(capacity: number, quantity: number): number {
   return Math.max(1, Math.ceil(quantity / capacity - 1e-9));
 }
 
 /**
  * Listing × quantity as the seller's own boxes: full boxes hold `capacity`
- * units and the last one holds the rest. Delivery takes at most MAX_PACKAGES
- * boxes (checked when ordering), so only a bigger pick-up order gets here
- * with more; it is kept as MAX_PACKAGES stacks of boxes, with the right totals.
+ * units and the last one holds the rest.
  */
 export function packagesForBoxes(box: ShippingBox, lbsPerUnit: number, quantity: number): OrderPackageEntry[] {
-  const [a, b, c] = [box.length, box.width, box.height].sort((x, y) => y - x);
+  const sides: [number, number, number] = [box.length, box.width, box.height];
   const boxes = boxesForQuantity(box.capacity, quantity);
-  const stacks = Math.min(MAX_PACKAGES, boxes);
-  const base = Math.floor(boxes / stacks);
-  const extra = boxes % stacks;
-  const entries: OrderPackageEntry[] = [];
-  let before = 0;
-  for (let i = 0; i < stacks; i += 1) {
-    const n = base + (i < extra ? 1 : 0);
-    const units = Math.min(quantity, (before + n) * box.capacity) - before * box.capacity;
-    const height = Math.round(c * n * 100) / 100;
-    entries.push({
-      package_type: packageTypeForSize(a, b, height),
-      weight_lbs: Math.round(units * lbsPerUnit * 1000) / 1000,
-      package_length: a,
-      package_width: b,
-      package_height: height,
-    });
-    before += n;
-  }
-  return entries;
+  const inLast = quantity - (boxes - 1) * box.capacity;
+  const full = inLast > box.capacity - 1e-9 ? boxes : boxes - 1;
+  return [
+    ...(full > 0 ? [equalPackages(sides, box.capacity * lbsPerUnit, full)] : []),
+    ...(full < boxes ? [equalPackages(sides, inLast * lbsPerUnit, 1)] : []),
+  ];
 }
 
 /** An order's parcels: the seller's boxes, or for an older listing the size of one unit. */
@@ -184,14 +164,6 @@ export function packagesForListing(p: ListingPackaging, quantity: number): Order
     },
     quantity
   );
-}
-
-/** Why one delivery cannot carry `quantity` (more than MAX_PACKAGES boxes), or null when it fits. */
-export function tooBigForDelivery(p: ListingPackaging, quantity: number): string | null {
-  const box = shippingBox(p);
-  if (!box || boxesForQuantity(box.capacity, quantity) <= MAX_PACKAGES) return null;
-  const most = quantityText(Math.round(MAX_PACKAGES * box.capacity * 1000) / 1000, p.unit);
-  return `One delivery takes up to ${MAX_PACKAGES} of the seller's boxes, which is ${most}.`;
 }
 
 /** The listing can be delivered: it has a shipping box and a weight, or an older listing's size of one unit. */
@@ -250,8 +222,6 @@ function checkOrderAgainstListing(product: Product, input: ProductOrderInput, to
     if (!hasPackageSize(product)) {
       throw new OrderError("This listing has no package size, so it cannot be delivered", 409);
     }
-    const tooBig = tooBigForDelivery(product, input.quantity);
-    if (tooBig) throw new OrderError(`${tooBig} Order less, or place a second order for the rest.`, 422);
   }
 }
 

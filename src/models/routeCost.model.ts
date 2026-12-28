@@ -29,6 +29,8 @@ export interface SegmentCostBreakdown {
   total_cost: number;
   /** Set when the driver's minimum fee raised the price; the driver's share grows to meet it. */
   minimum_fee?: number;
+  /** What the driver asked on top for leaving their zone on this order; all of it is theirs. */
+  extension_fee?: number;
 }
 
 export interface RouteSegmentCostRow {

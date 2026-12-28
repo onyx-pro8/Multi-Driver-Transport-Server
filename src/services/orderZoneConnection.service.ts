@@ -21,9 +21,11 @@ import {
   isZoneScheduleActive,
   parseScheduleFromRow,
 } from "./zoneSchedule.service";
-import { driverApprovedSql } from "./driverApproval.service";
+import { driverApprovedSql, driverWaitingSql } from "./driverApproval.service";
 import { getOrderById, OrderError, type OrderContext } from "./order.service";
 import { payoutBlockedSql } from "./payoutAccount.service";
+import type { OrderResponse } from "../models/order.model";
+import { joinNames } from "../utils/format";
 import { isPffPaymentMethod } from "../utils/paymentFlow";
 
 /**
@@ -115,8 +117,10 @@ export interface OrderDraftPreviewInput {
   schedule_at?: string;
   /** Size, weight, temperature and slot the shipment needs; zones that can't carry it are skipped. */
   requirements?: PackageRequirements;
-  /** The order being routed: adds the extra links its accepted extension requests created. */
+  /** The order being routed: adds the links and addresses its accepted extension requests cover. */
   order_id?: number;
+  /** False when nobody can be asked to leave their zone for this order (Pay-for-Freight). */
+  can_extend?: boolean;
 }
 
 export interface OrderDraftZoneSummary {
@@ -266,6 +270,8 @@ export interface OrderDraftPreview {
   schedule_inactive_zones: ScheduleInactiveZone[];
   /** Zones left out because they can't carry this package (size, weight, cooler, slot). */
   capability_excluded_zones: CapabilityExcludedZone[];
+  /** No route yet, but there would be with drivers who were left out: who, and why, in words. */
+  left_out_note: string | null;
 }
 
 export interface CapabilityExcludedZone {
@@ -444,7 +450,8 @@ function resolveScheduleAt(iso: string | null | undefined): Date {
   return new Date();
 }
 
-async function loadAllAvailableZoneMeta(): Promise<ZoneMeta[]> {
+/** Zones of approved drivers, or with "waiting" those of drivers the System Admin has not decided on yet. */
+async function loadAllAvailableZoneMeta(drivers: "approved" | "waiting" = "approved"): Promise<ZoneMeta[]> {
   // Note: `h3_cells` is intentionally NOT selected here — see ZoneMeta doc.
   // A suspended driver cannot sign in to accept or carry work, and one who still
   // has to register for payouts may not take any, so their zones are never part
@@ -473,7 +480,7 @@ async function loadAllAvailableZoneMeta(): Promise<ZoneMeta[]> {
      JOIN users u ON u.id = z.owner_user_id
      WHERE z.available = TRUE
        AND u.is_active
-       AND ${driverApprovedSql("z.owner_user_id")}
+       AND ${drivers === "approved" ? driverApprovedSql("z.owner_user_id") : driverWaitingSql("u")}
        AND NOT ${await payoutBlockedSql("z.owner_user_id")}`
   );
   return result.rows.map((row) => mapRowToZoneMeta(row));
@@ -485,10 +492,10 @@ async function loadZoneMeta(): Promise<ZoneMeta[]> {
   return all.filter((z) => isZoneScheduleActive(zoneMetaScheduleFields(z), now));
 }
 
+/** Zones over either end that are closed at this time. One that is open but can't carry the order is not among them. */
 function buildScheduleInactiveZones(
   pickupIdsRaw: Set<number>,
   destIdsRaw: Set<number>,
-  activeZoneIds: Set<number>,
   allZonesById: Map<number, ZoneMeta>,
   now: Date,
 ): ScheduleInactiveZone[] {
@@ -496,11 +503,11 @@ function buildScheduleInactiveZones(
   const seen = new Set<number>();
 
   function add(id: number, covers: ScheduleInactiveZone["covers"]) {
-    if (activeZoneIds.has(id) || seen.has(id)) return;
     const z = allZonesById.get(id);
-    if (!z) return;
+    if (!z || seen.has(id)) return;
     seen.add(id);
     const fields = zoneMetaScheduleFields(z);
+    if (isZoneScheduleActive(fields, now)) return;
     const inactive = describeZoneScheduleInactiveReason(fields, now);
     items.push({
       zone_id: z.id,
@@ -532,14 +539,7 @@ function buildScheduleInactiveZones(
  * zones that actually contain the point — no JSON arrays travel to Node.
  */
 async function findCoveringZoneIdsSql(lat: number, lng: number): Promise<Set<number>> {
-  const candidates: string[] = [];
-  for (let r = 0; r <= 15; r++) {
-    try {
-      candidates.push(latLngToCell(lat, lng, r).toLowerCase());
-    } catch {
-      // skip res that h3-js rejects for this point (shouldn't happen)
-    }
-  }
+  const candidates = cellsAt(lat, lng);
   if (candidates.length === 0) return new Set();
   const result = await pool.query(
     `SELECT z.id
@@ -552,6 +552,45 @@ async function findCoveringZoneIdsSql(lat: number, lng: number): Promise<Set<num
     [candidates]
   );
   return new Set(result.rows.map((r) => Number(r.id)));
+}
+
+/** The cell holding a point, at every H3 resolution. */
+function cellsAt(lat: number, lng: number): string[] {
+  const cells: string[] = [];
+  for (let r = 0; r <= 15; r++) {
+    try {
+      cells.push(latLngToCell(lat, lng, r).toLowerCase());
+    } catch {
+      // skip res that h3-js rejects for this point (shouldn't happen)
+    }
+  }
+  return cells;
+}
+
+/** Which of these zones cover (lat, lng). */
+async function zonesCovering(zoneIds: number[], lat: number, lng: number): Promise<Set<number>> {
+  const result = await pool.query(
+    `SELECT id FROM driver_zones WHERE id = ANY($1::int[]) AND h3_cells ?| $2::text[]`,
+    [zoneIds, cellsAt(lat, lng)]
+  );
+  return new Set(result.rows.map((r) => Number(r.id)));
+}
+
+/**
+ * The zones that serve an address of this order: those over it, plus the zone
+ * of a driver who agreed to come to it from outside (for this order only).
+ */
+async function findServingZoneIds(lat: number, lng: number, orderId?: number): Promise<Set<number>> {
+  const ids = await findCoveringZoneIdsSql(lat, lng);
+  if (!orderId) return ids;
+  const agreed = await pool.query(
+    `SELECT DISTINCT zone_id FROM segment_extension_requests
+     WHERE order_id = $1 AND status = 'accepted' AND side IN ('pickup', 'dropoff')
+       AND ABS(handoff_lat - $2) < 0.00001 AND ABS(handoff_lng - $3) < 0.00001`,
+    [orderId, lat, lng]
+  );
+  for (const row of agreed.rows) ids.add(Number(row.zone_id));
+  return ids;
 }
 
 /**
@@ -1356,20 +1395,18 @@ function describeStatus(
   pickupCount: number,
   destinationCount: number,
   isConnected: boolean,
-  connectedCount: number
+  connectedCount: number,
+  canExtend: boolean
 ): { status: OrderConnectionStatus; message: string } {
-  if (pickupCount === 0) {
+  if (pickupCount === 0 || destinationCount === 0) {
+    const both = pickupCount === 0 && destinationCount === 0;
+    const where = both ? "the pickup or the drop-off" : pickupCount === 0 ? "the pickup" : "the drop-off";
+    const next = canExtend
+      ? `The nearest driver${both ? "s" : ""} within ${EXTENSION_RADIUS_KM} km can be asked to go there.`
+      : "A driver needs to add a zone there first.";
     return {
-      status: "no_pickup_zone",
-      message:
-        "No transport zone covers the pickup location. A driver needs to add a zone over the sender's location first.",
-    };
-  }
-  if (destinationCount === 0) {
-    return {
-      status: "no_destination_zone",
-      message:
-        "No transport zone covers the destination location. A driver needs to add a zone over the receiver's location first.",
+      status: pickupCount === 0 ? "no_pickup_zone" : "no_destination_zone",
+      message: `No driver who can take this order covers ${where} yet. ${next}`,
     };
   }
   if (isConnected) {
@@ -1434,6 +1471,124 @@ function zoneMetaToSummary(
 // --------------------------------------------------------------------------
 
 /**
+ * The zones and links a route may use at its time, the zones that serve each
+ * end, and what was left out because it is closed then or can't carry the package.
+ */
+async function loadRoutingInputs(input: OrderDraftPreviewInput) {
+  // Run zone-meta load, connection load, and the two SQL covering checks in
+  // parallel — none of them depend on each other and each is a single
+  // round-trip, so wall-time should be dominated by the slowest.
+  const [allZones, allConnections, pickupIdsRaw, destIdsRaw] = await Promise.all([
+    loadAllAvailableZoneMeta(),
+    loadConnections(input.order_id),
+    findServingZoneIds(input.source_lat, input.source_lng, input.order_id),
+    findServingZoneIds(input.destination_lat, input.destination_lng, input.order_id),
+  ]);
+
+  const now = resolveScheduleAt(input.schedule_at);
+  const capabilityExcluded: CapabilityExcludedZone[] = [];
+  const zones = allZones.filter((z) => {
+    if (!isZoneScheduleActive(zoneMetaScheduleFields(z), now)) return false;
+    const reasons = zoneCapabilityIssues(z.capability, input.requirements);
+    if (reasons.length === 0) return true;
+    if (pickupIdsRaw.has(z.id) || destIdsRaw.has(z.id) || capabilityExcluded.length < 50) {
+      capabilityExcluded.push({
+        zone_id: z.id,
+        zone_name: z.zone_name,
+        transport_name: z.transport_name,
+        reasons,
+      });
+    }
+    return false;
+  });
+  return { allZones, allConnections, pickupIdsRaw, destIdsRaw, now, zones, capabilityExcluded };
+}
+
+/** The zones a route may use now, and which of them serve each end. */
+interface UsableNetwork {
+  zones: ZoneMeta[];
+  connections: ConnectionRow[];
+  pickupIds: Set<number>;
+  destIds: Set<number>;
+  maxDepth: number;
+  extraHops: number;
+}
+
+/**
+ * What zones that were left out would do for this route: complete it (the
+ * fewest of them that can), or else cover an end that no usable zone covers.
+ */
+function helpOfLeftOutZones(
+  leftOut: Set<number>,
+  atPickup: Set<number>,
+  atDest: Set<number>,
+  usable: UsableNetwork
+): { zoneIds: number[]; does: "route" | "pickup" | "dropoff" }[] {
+  const among = (ids: Iterable<number>) => [...ids].filter((id) => leftOut.has(id));
+  const complete = enumerateChains(
+    [...usable.pickupIds, ...among(atPickup)],
+    new Set([...usable.destIds, ...among(atDest)]),
+    buildAdjacency(usable.connections, new Set([...usable.zones.map((z) => z.id), ...leftOut])),
+    usable.maxDepth,
+    usable.extraHops
+  )
+    .chains.map((chain) => among(chain.zone_ids))
+    .sort((a, b) => a.length - b.length)[0];
+  if (complete) return [{ zoneIds: complete, does: "route" }];
+  return [
+    { zoneIds: usable.pickupIds.size === 0 ? among(atPickup) : [], does: "pickup" as const },
+    { zoneIds: usable.destIds.size === 0 ? among(atDest) : [], does: "dropoff" as const },
+  ].filter((help) => help.zoneIds.length > 0);
+}
+
+/** Drivers whose zone is on the way but who can't take this order: who, and why (the first two). */
+function describeUnfitDrivers(
+  excluded: CapabilityExcludedZone[],
+  atPickup: Set<number>,
+  atDest: Set<number>,
+  usable: UsableNetwork
+): string[] {
+  if (excluded.length === 0) return [];
+  const byId = new Map(excluded.map((z) => [z.zone_id, z]));
+  return helpOfLeftOutZones(new Set(byId.keys()), atPickup, atDest, usable).flatMap(({ zoneIds }) =>
+    zoneIds.slice(0, 2).map((id) => {
+      const zone = byId.get(id)!;
+      const does = atPickup.has(id) ? "covers the pickup" : atDest.has(id) ? "covers the drop-off" : "is on the way";
+      return `${zone.transport_name}'s zone ${does} but can't take this order: ${zone.reasons.join(", and ")}.`;
+    })
+  );
+}
+
+const WAITING_DRIVERS_WOULD = {
+  route: ["completes the route", "together complete the route"],
+  pickup: ["covers the pickup", "cover the pickup"],
+  dropoff: ["covers the drop-off", "cover the drop-off"],
+} as const;
+
+/** Drivers who would help but whom the System Admin has not approved yet, so routes leave them out. */
+async function describeWaitingDrivers(input: OrderDraftPreviewInput, now: Date, usable: UsableNetwork): Promise<string[]> {
+  const waiting = (await loadAllAvailableZoneMeta("waiting")).filter(
+    (z) =>
+      isZoneScheduleActive(zoneMetaScheduleFields(z), now) &&
+      zoneCapabilityIssues(z.capability, input.requirements).length === 0
+  );
+  if (waiting.length === 0) return [];
+  const driverOf = new Map(waiting.map((z) => [z.id, z.transport_name]));
+  const ids = [...driverOf.keys()];
+  const [atPickup, atDest] = await Promise.all([
+    zonesCovering(ids, input.source_lat, input.source_lng),
+    zonesCovering(ids, input.destination_lat, input.destination_lng),
+  ]);
+  return helpOfLeftOutZones(new Set(ids), atPickup, atDest, usable).map(({ zoneIds, does }) => {
+    const names = [...new Set(zoneIds.map((id) => driverOf.get(id)!))];
+    const [one, several] = WAITING_DRIVERS_WOULD[does];
+    return names.length === 1
+      ? `${names[0]}'s zone ${one}, but the System Admin has not approved this driver yet.`
+      : `The zones of ${joinNames(names)} ${several}, but the System Admin has not approved these drivers yet.`;
+  });
+}
+
+/**
  * Build the draft zone-network preview for a (pickup, drop-off) coordinate
  * pair. Used by the new-order form ("See zone connections") so the sender
  * can review handoff feasibility before submitting.
@@ -1457,38 +1612,13 @@ export async function previewOrderZoneConnectionsByCoordinates(
   const sourceH3 = latLngToCell(input.source_lat, input.source_lng, resolution);
   const destinationH3 = latLngToCell(input.destination_lat, input.destination_lng, resolution);
 
-  // Run zone-meta load, connection load, and the two SQL covering checks in
-  // parallel — none of them depend on each other and each is a single
-  // round-trip, so wall-time should be dominated by the slowest.
-  const [allZones, allConnections, pickupIdsRaw, destIdsRaw] = await Promise.all([
-    loadAllAvailableZoneMeta(),
-    loadConnections(input.order_id),
-    findCoveringZoneIdsSql(input.source_lat, input.source_lng),
-    findCoveringZoneIdsSql(input.destination_lat, input.destination_lng),
-  ]);
-
-  const now = resolveScheduleAt(input.schedule_at);
-  const capabilityExcluded: CapabilityExcludedZone[] = [];
-  const zones = allZones.filter((z) => {
-    if (!isZoneScheduleActive(zoneMetaScheduleFields(z), now)) return false;
-    const reasons = zoneCapabilityIssues(z.capability, input.requirements);
-    if (reasons.length === 0) return true;
-    if (pickupIdsRaw.has(z.id) || destIdsRaw.has(z.id) || capabilityExcluded.length < 50) {
-      capabilityExcluded.push({
-        zone_id: z.id,
-        zone_name: z.zone_name,
-        transport_name: z.transport_name,
-        reasons,
-      });
-    }
-    return false;
-  });
+  const { allZones, allConnections, pickupIdsRaw, destIdsRaw, now, zones, capabilityExcluded } =
+    await loadRoutingInputs(input);
   const allZonesById = new Map(allZones.map((z) => [z.id, z]));
   const activeZoneIds = new Set(zones.map((z) => z.id));
   const scheduleInactiveZones = buildScheduleInactiveZones(
     pickupIdsRaw,
     destIdsRaw,
-    activeZoneIds,
     allZonesById,
     now,
   );
@@ -1633,12 +1763,22 @@ export async function previewOrderZoneConnectionsByCoordinates(
     a.used_in_preview === b.used_in_preview ? a.id - b.id : a.used_in_preview ? -1 : 1
   );
 
-  const { status, message } = describeStatus(
+  const described = describeStatus(
     pickupZones.length,
     destinationZones.length,
     isConnected,
-    summaryById.size
+    summaryById.size,
+    input.can_extend !== false
   );
+  let leftOutNote: string | null = null;
+  if (!isConnected) {
+    const usable: UsableNetwork = { zones, connections: allConnections, pickupIds, destIds, maxDepth, extraHops };
+    const notes = [
+      ...describeUnfitDrivers(capabilityExcluded, pickupIdsRaw, destIdsRaw, usable),
+      ...(await describeWaitingDrivers(input, now, usable)),
+    ];
+    leftOutNote = notes.join(" ") || null;
+  }
 
   const pickupZoneSummaries = pickupZones
     .map((z) => summaryById.get(z.id))
@@ -1675,12 +1815,13 @@ export async function previewOrderZoneConnectionsByCoordinates(
     connections: connectionList,
     transfer_cells: Array.from(transferCellSet),
     is_connected_to_destination: isConnected,
-    status,
-    message,
+    status: described.status,
+    message: leftOutNote ? `${described.message} ${leftOutNote}` : described.message,
     possible_connection_chains: await withHandoverPitstops(chains),
     gap,
     schedule_inactive_zones: scheduleInactiveZones,
     capability_excluded_zones: capabilityExcluded,
+    left_out_note: leftOutNote,
   };
 }
 
@@ -1747,6 +1888,7 @@ export async function previewOrderZoneConnectionsForOrder(
       schedule_at: order.route_schedule_at ?? undefined,
       requirements: paymentRouteRequirements(order),
       order_id: order.id,
+      can_extend: false,
     });
     if (paymentPreview.is_connected_to_destination) {
       return {
@@ -1771,7 +1913,132 @@ export async function previewOrderZoneConnectionsForOrder(
     schedule_at: order.route_schedule_at ?? undefined,
     requirements: packageRequirementsFromOrder(order),
     order_id: order.id,
+    can_extend: !isPffPaymentMethod(order.payment_method),
   });
+}
+
+// --------------------------------------------------------------------------
+// Whom to ask when no zone covers the pickup or the drop-off
+// --------------------------------------------------------------------------
+
+/** How far from an address a driver's zone may be for the driver to be asked to go there (as for Pit-Stops). */
+export const EXTENSION_RADIUS_KM = 25;
+/** The nearest zones to an address that are compared when choosing whom to ask. */
+const NEAREST_ZONES = 10;
+
+export type OrderEnd = "pickup" | "dropoff";
+
+export interface ZoneToAsk {
+  zone_id: number;
+  /** From the edge of the zone to the address. */
+  km: number;
+}
+
+export interface OpenEnd {
+  end: OrderEnd;
+  lat: number;
+  lng: number;
+  /** A driver already asked has not answered yet. */
+  waiting: boolean;
+  /** Whom to ask now; null while waiting, or when nobody is left. */
+  ask: ZoneToAsk | null;
+}
+
+/** The land zones nearest to a point and within EXTENSION_RADIUS_KM of it, nearest first. */
+async function zonesNear(lat: number, lng: number, zones: ZoneMeta[]): Promise<ZoneToAsk[]> {
+  const ids = zones.filter((z) => (z.transport_mode ?? "land") === "land").map((z) => z.id);
+  if (ids.length === 0) return [];
+  const kmTo = (cells: string[]) => {
+    let nearest = Infinity;
+    for (const cell of cells) {
+      if (!isValidCell(cell)) continue;
+      const [cellLat, cellLng] = cellToLatLng(cell);
+      nearest = Math.min(nearest, haversineKm(lat, lng, cellLat, cellLng));
+    }
+    return nearest;
+  };
+  const byDistance = (a: ZoneToAsk, b: ZoneToAsk) => a.km - b.km;
+  // A zone can have tens of thousands of cells. A few hundred spread over each
+  // are enough to find the nearest zones, which are then measured properly.
+  const spread = await pool.query(
+    `SELECT z.id, ARRAY(
+              SELECT c.cell FROM jsonb_array_elements_text(z.h3_cells) WITH ORDINALITY AS c(cell, n)
+              WHERE (c.n - 1) % GREATEST(1, jsonb_array_length(z.h3_cells) / 300) = 0
+            ) AS cells
+     FROM driver_zones z WHERE z.id = ANY($1::int[])`,
+    [ids]
+  );
+  const nearest = spread.rows
+    .map((row) => ({ zone_id: Number(row.id), km: kmTo(row.cells) }))
+    .sort(byDistance)
+    .slice(0, NEAREST_ZONES);
+  const cells = await loadCellsForZoneIds(nearest.map((z) => z.zone_id));
+  return nearest
+    .map((z) => ({ zone_id: z.zone_id, km: Math.round(kmTo(cells.get(z.zone_id) ?? []) * 10) / 10 }))
+    .filter((z) => z.km <= EXTENSION_RADIUS_KM)
+    .sort(byDistance);
+}
+
+/**
+ * The ends of an order that no zone serves, and whose driver to ask for each.
+ * Drivers must be free to work, open at that time and able to carry the
+ * package. The nearest pair of zones that links the pickup to the drop-off
+ * comes first; when none does, the nearest zone to each end.
+ *
+ * `earlier` holds, per end, the zone of a driver who has not answered yet and
+ * the drivers who said no.
+ */
+export async function openEndsOfOrder(
+  order: OrderResponse,
+  earlier: Record<OrderEnd, { askedZoneId: number | null; saidNo: Set<number> }>
+): Promise<OpenEnd[]> {
+  const { sender_lat, sender_lng, destination_lat, destination_lng } = order;
+  if (sender_lat == null || sender_lng == null || destination_lat == null || destination_lng == null) return [];
+  const { allConnections, pickupIdsRaw, destIdsRaw, zones } = await loadRoutingInputs({
+    source_lat: sender_lat,
+    source_lng: sender_lng,
+    destination_lat,
+    destination_lng,
+    schedule_at: order.route_schedule_at ?? undefined,
+    requirements: packageRequirementsFromOrder(order),
+    order_id: order.id,
+  });
+  const usable = new Set(zones.map((z) => z.id));
+  const place = {
+    pickup: { lat: sender_lat, lng: sender_lng, serving: [...pickupIdsRaw].filter((id) => usable.has(id)) },
+    dropoff: { lat: destination_lat, lng: destination_lng, serving: [...destIdsRaw].filter((id) => usable.has(id)) },
+  };
+  const zonesFor = (end: OrderEnd): Promise<ZoneToAsk[]> | ZoneToAsk[] => {
+    const { lat, lng, serving } = place[end];
+    const { askedZoneId, saidNo } = earlier[end];
+    if (serving.length > 0) return serving.map((zone_id) => ({ zone_id, km: 0 }));
+    if (askedZoneId != null) return usable.has(askedZoneId) ? [{ zone_id: askedZoneId, km: 0 }] : [];
+    return zonesNear(lat, lng, zones.filter((z) => !saidNo.has(z.owner_user_id)));
+  };
+  const [starts, finishes] = await Promise.all([zonesFor("pickup"), zonesFor("dropoff")]);
+
+  const adjacency = buildAdjacency(allConnections, usable);
+  const pairs = starts
+    .flatMap((from) => finishes.map((to) => ({ pickup: from, dropoff: to, km: from.km + to.km })))
+    .sort((a, b) => a.km - b.km);
+  const best =
+    pairs.find(
+      (p) =>
+        enumerateChains(
+          [p.pickup.zone_id],
+          new Set([p.dropoff.zone_id]),
+          adjacency,
+          DEFAULT_PREVIEW_MAX_DEPTH,
+          DEFAULT_EXTRA_HOPS
+        ).chains.length > 0
+    ) ?? { pickup: starts[0] ?? null, dropoff: finishes[0] ?? null };
+
+  return (["pickup", "dropoff"] as const)
+    .filter((end) => place[end].serving.length === 0)
+    .map((end) => {
+      const waiting = earlier[end].askedZoneId != null;
+      return { end, lat: place[end].lat, lng: place[end].lng, waiting, ask: waiting ? null : best[end] };
+    });
 }
 
 /**

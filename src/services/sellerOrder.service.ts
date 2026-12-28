@@ -64,7 +64,7 @@ export interface RouteRequestResult {
   cost_requests_sent: number;
   /** Segments already waiting for a driver's price. */
   cost_requests_waiting: number;
-  /** No route reaches the buyer: a driver next to the gap was asked to cover it. */
+  /** No route reaches the buyer: who was asked to leave their zone to complete one, or why nobody was. */
   extension: ExtensionAsk | null;
 }
 
@@ -133,11 +133,10 @@ export async function requestRoutes(orderId: number, ctx: OrderContext): Promise
   // away; tell each of them once per order.
   sent += await tellDriversToQuote(order.id, [...quoting]);
 
-  // Draft: no route reaches the buyer, so ask the driver before the gap (then
-  // the one after it) to extend their segment.
+  // Draft: no route reaches the buyer, so ask the nearest driver to extend their segment.
   let extension: ExtensionAsk | null = null;
   if (routes.length === 0 && !comparison.is_pff_order) {
-    extension = await askForExtension(order, ctx);
+    extension = await askForExtension(order.id, ctx);
   }
   return { comparison, cost_requests_sent: sent, cost_requests_waiting: waiting.size, extension };
 }

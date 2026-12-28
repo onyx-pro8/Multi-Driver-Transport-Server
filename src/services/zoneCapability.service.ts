@@ -25,7 +25,9 @@ export interface ZoneCapability {
 
 /** What one shipment needs from every zone on its route. */
 export interface PackageRequirements {
+  /** All packages together: each driver carries the whole order on their leg. */
   weight_lbs?: number | null;
+  /** The biggest package. */
   length_in?: number | null;
   width_in?: number | null;
   height_in?: number | null;
@@ -70,7 +72,7 @@ export function capabilityFromRow(row: Record<string, unknown>): ZoneCapability 
 }
 
 /**
- * The largest package of an order: its heaviest weight and biggest sides.
+ * The weight of a whole order and the sides of its largest package.
  * Accepts an order response or a raw `orders` row (packages may be JSON text).
  */
 export function packageRequirementsFromOrder(order: {
@@ -93,12 +95,13 @@ export function packageRequirementsFromOrder(order: {
       packages = [];
     }
   }
-  const weights = packages.map((p) => num(p.weight_lbs)).filter((n): n is number => n != null);
+  const weights = packages.map((p) => (num(p.weight_lbs) ?? 0) * (num(p.count) ?? 1));
+  const total = Math.round(weights.reduce((sum, n) => sum + n, 0) * 1000) / 1000;
   const sides = packages
     .map((p) => [num(p.package_length), num(p.package_width), num(p.package_height)])
     .filter((dims) => dims.every((n) => n != null)) as number[][];
 
-  const weight = weights.length ? Math.max(...weights) : num(order.weight_lbs);
+  const weight = total > 0 ? total : num(order.weight_lbs);
   let length = num(order.package_length);
   let width = num(order.package_width);
   let height = num(order.package_height);
@@ -129,12 +132,12 @@ export function fitsDimensions(
   return p.every((side, i) => side <= m[i] + 1e-9);
 }
 
-/** Why a zone can't carry this shipment; empty when it can. */
+/** Why a zone can't carry this shipment, to follow "can't take this order: "; empty when it can. */
 export function zoneCapabilityIssues(zone: ZoneCapability, req: PackageRequirements | undefined): string[] {
   if (!req) return [];
   const issues: string[] = [];
   if (req.weight_lbs != null && zone.max_weight_lbs != null && req.weight_lbs > zone.max_weight_lbs) {
-    issues.push(`Package is ${req.weight_lbs} lb; this driver carries up to ${zone.max_weight_lbs} lb`);
+    issues.push(`it weighs ${req.weight_lbs} lb and this driver carries up to ${zone.max_weight_lbs} lb`);
   }
   if (
     !fitsDimensions(
@@ -142,13 +145,13 @@ export function zoneCapabilityIssues(zone: ZoneCapability, req: PackageRequireme
       [zone.max_length_in, zone.max_width_in, zone.max_depth_in]
     )
   ) {
-    issues.push("Package is larger than this driver's maximum size");
+    issues.push("a package is larger than this driver's maximum size");
   }
   if ((req.temperature === "chilled" || req.temperature === "frozen") && !zone.cooler_available) {
-    issues.push("Needs a storage cooler");
+    issues.push("it needs a storage cooler");
   }
   if (req.slot && !slotsOverlap(zone.time_slots, [req.slot])) {
-    issues.push(`Not driving in the ${req.slot} slot`);
+    issues.push(`this driver does not drive in the ${req.slot} slot`);
   }
   return issues;
 }

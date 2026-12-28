@@ -42,7 +42,7 @@ import {
   parseScheduleFromRow,
 } from "./zoneSchedule.service";
 import { parsePaymentPackagesFromStorage } from "../models/paymentPackage.model";
-import { sizeInches } from "../utils/format";
+import { describePackages, isPackageType, parseOrderPackagesFromStorage } from "../models/package.model";
 import { productImageUrl } from "./product.service";
 import { blockedPayees, isPayoutBlocked } from "./payoutAccount.service";
 import { driverApprovalBlock, unapprovedDrivers } from "./driverApproval.service";
@@ -875,16 +875,15 @@ export async function getSelectedRoute(
   return selections.standard;
 }
 
-function formatOrderPackageDimensions(row: Record<string, unknown>): string | null {
-  if (
-    row.package_length != null &&
-    row.package_width != null &&
-    row.package_height != null
-  ) {
-    return sizeInches(row.package_length, row.package_width, row.package_height);
-  }
-  const dims = row.dimensions;
-  return dims != null && String(dims).trim() !== "" ? String(dims) : null;
+function formatOrderPackageDimensions(row: Record<string, unknown>): string {
+  const side = (v: unknown) => (v == null ? null : Number(v));
+  const packages = parseOrderPackagesFromStorage(row.packages, isPackageType(row.package_type) ? row.package_type : null, {
+    weight_lbs: side(row.weight_lbs),
+    package_length: side(row.package_length),
+    package_width: side(row.package_width),
+    package_height: side(row.package_height),
+  });
+  return describePackages(packages);
 }
 
 async function loadZoneScheduleStatusByIds(
@@ -1043,11 +1042,11 @@ export async function listTransporterConfirmations(
             o.card_payment,
             o.payment_status,
             o.payment_packages,
+            o.packages,
             o.weight_lbs,
             o.package_length,
             o.package_width,
             o.package_height,
-            o.dimensions,
             o.package_type,
             o.sender_lat,
             o.sender_lng,
