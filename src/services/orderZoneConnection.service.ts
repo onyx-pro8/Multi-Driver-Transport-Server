@@ -492,10 +492,10 @@ async function loadZoneMeta(): Promise<ZoneMeta[]> {
   return all.filter((z) => isZoneScheduleActive(zoneMetaScheduleFields(z), now));
 }
 
+/** Zones over either end that are closed at this time. One that is open but can't carry the order is not among them. */
 function buildScheduleInactiveZones(
   pickupIdsRaw: Set<number>,
   destIdsRaw: Set<number>,
-  activeZoneIds: Set<number>,
   allZonesById: Map<number, ZoneMeta>,
   now: Date,
 ): ScheduleInactiveZone[] {
@@ -503,11 +503,11 @@ function buildScheduleInactiveZones(
   const seen = new Set<number>();
 
   function add(id: number, covers: ScheduleInactiveZone["covers"]) {
-    if (activeZoneIds.has(id) || seen.has(id)) return;
     const z = allZonesById.get(id);
-    if (!z) return;
+    if (!z || seen.has(id)) return;
     seen.add(id);
     const fields = zoneMetaScheduleFields(z);
+    if (isZoneScheduleActive(fields, now)) return;
     const inactive = describeZoneScheduleInactiveReason(fields, now);
     items.push({
       zone_id: z.id,
@@ -1619,7 +1619,6 @@ export async function previewOrderZoneConnectionsByCoordinates(
   const scheduleInactiveZones = buildScheduleInactiveZones(
     pickupIdsRaw,
     destIdsRaw,
-    activeZoneIds,
     allZonesById,
     now,
   );

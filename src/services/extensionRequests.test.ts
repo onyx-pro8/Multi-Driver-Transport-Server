@@ -213,7 +213,13 @@ test("an order can have any number of boxes, and a driver's maximum is for the w
   const search = await requestRoutes(order.id, sellerOf(m));
   assert.equal(search.comparison.routes.length, 0);
   const why = "Dan Driver's zone covers the pickup but can't take this order: it weighs 120 lb and this driver carries up to 119 lb.";
-  assert.ok((await previewOrderZoneConnectionsForOrder(order.id, sellerOf(m))).message.endsWith(why));
+  const preview = await previewOrderZoneConnectionsForOrder(order.id, sellerOf(m));
+  assert.ok(preview.message.endsWith(why));
+  assert.deepEqual(preview.schedule_inactive_zones, [], "Dan is open, he just can't carry it");
+  await pool.query(`UPDATE driver_zones SET operation_end_date = '2020-01-02' WHERE id = $1`, [m.zones[0]]);
+  const closed = (await previewOrderZoneConnectionsForOrder(order.id, sellerOf(m))).schedule_inactive_zones;
+  assert.deepEqual(closed.map((z) => [z.zone_id, z.covers]), [[m.zones[0], "pickup"]]);
+  await pool.query(`UPDATE driver_zones SET operation_end_date = '2099-12-31' WHERE id = $1`, [m.zones[0]]);
   // Eve carries enough and is close by, so she is asked to come to the pickup.
   assert.equal(search.extension?.driver_name, "Eve Driver");
   assert.ok(search.extension?.message.endsWith(why));
